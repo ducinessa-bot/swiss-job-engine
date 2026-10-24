@@ -1,0 +1,46 @@
+# --- Private workspace: numbered workflow folders --------------------------------------------
+# Only each folder's README is published, so the repository shows the workflow without any
+# personal data.
+0_diagnosis_sept_2026/*
+!0_diagnosis_sept_2026/README.md
+1_my_profile/*
+!1_my_profile/README.md
+2_job_postings_found/*
+!2_job_postings_found/README.md
+3_tailored_cvs_and_letters/*
+!3_tailored_cvs_and_letters/README.md
+4_application_tracker/*
+!4_application_tracker/README.md
+5_networking/*
+!5_networking/README.md
+6_market_insights/*
+!6_market_insights/README.md
+7_weekly_plan/*
+!7_weekly_plan/README.md
+
+# Old layout names, kept ignored in case anything is restored from the Recycle Bin.
+inbox/
+data/
+reports/
+
+# Personal documents anywhere in the tree.
+*.pdf
+*.docx
+*.xlsx
+*.db
+
+# Secrets
+.env
+*.token.json
+credentials*.json
+
+# --- Python -----------------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/

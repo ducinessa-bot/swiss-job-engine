@@ -1,0 +1,17 @@
+COMPANY: rheinwerk_pharma_services
+ROLE_TITLE: Senior Data Engineer
+MARKET: CH
+DATE_FOUND: 2026-10-01
+SOURCE: Company website
+JD_TEXT:
+Senior Data Engineer
+
+Basel, Basel-City, Switzerland
+
+About the job
+Rheinwerk Pharma Services builds the data platform behind clinical supply planning.
+
+Your profile
+- 5+ years in data engineering (Spark, Kafka, Azure, Terraform)
+- Production CI/CD and data-contract experience
+- Fluent German and English required

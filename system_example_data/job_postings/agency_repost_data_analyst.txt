@@ -1,0 +1,26 @@
+COMPANY: not_specified
+ROLE_TITLE: Data Analyst (m/w/d) 80-100%
+MARKET: CH
+DATE_FOUND: 2026-10-01
+SOURCE: Recruitment agency
+JD_TEXT:
+Im Auftrag unseres Kunden, einem Detailhändler in Zürich, suchen wir:
+
+Data Analyst (m/w/d) 80-100%
+
+Zurich, Zurich, Switzerland
+
+About the job
+Alpenblick Retail AG runs 140 stores across German-speaking Switzerland. Our Commercial Analytics
+team turns sales, stock and promotion data into decisions for buyers and store operations.
+
+Your tasks
+- Own the weekly trading dashboards in Power BI and the underlying data model
+- Write SQL against our Snowflake warehouse to answer questions from buying and supply chain
+- Analyse promotion effectiveness and product availability
+- Partner with finance on KPI definitions
+
+Your profile
+- 3+ years in data or business analytics, ideally retail or FMCG
+- Strong SQL and Power BI (DAX); Python is a plus
+- Fluent English; German is a plus
