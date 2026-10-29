@@ -178,12 +178,26 @@ def analyse_cv_lines(lines: list[str]) -> CVAnalysis:
     return analysis
 
 
+_NON_EXPERIENCE_HEADINGS = {"education", "ausbildung", "certifications", "zertifikate", "languages", "sprachen",
+                             "skills", "kenntnisse", "projects", "references", "referenzen"}
+
+
 def _parse_roles(nonempty: list[str]) -> tuple[list[RoleEntry], list[str], list[str]]:
     roles: list[RoleEntry] = []
     bad_dates: list[str] = []
     i = 0
+    in_other_section = False
     while i < len(nonempty):
         ln = nonempty[i]
+        heading = ln.lower().strip(" :")
+        if heading in STANDARD_HEADINGS:
+            # Like an ATS: entries under Education/Skills/... are not jobs.
+            in_other_section = heading in _NON_EXPERIENCE_HEADINGS
+            i += 1
+            continue
+        if in_other_section:
+            i += 1
+            continue
         entry: RoleEntry | None = None
         m = _INLINE_ROLE.match(ln)
         if m:

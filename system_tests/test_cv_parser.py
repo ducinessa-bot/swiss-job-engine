@@ -81,3 +81,17 @@ def test_reportlab_artefacts():
 def test_keyword_coverage_word_bounded():
     cov = keyword_coverage("Python, SQL and Power BI", {"sql": ["sql"], "r": ["r"], "power bi": ["power bi"]})
     assert cov == {"sql": True, "r": False, "power bi": True}
+
+
+def test_education_entries_are_not_parsed_as_jobs():
+    lines = """Alex Muster
+EXPERIENCE
+Gamma GmbH, Switzerland — Retail 01/2020 – 12/2023
+Data Analyst
+• Built dashboards.
+EDUCATION
+MSc Statistics — University of Zurich 09/2018 – 09/2019
+• Thesis on forecasting.
+""".splitlines()
+    a = analyse_cv_lines(lines)
+    assert [r.title for r in a.roles] == ["Data Analyst"]

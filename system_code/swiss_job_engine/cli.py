@@ -5,6 +5,9 @@
     job-engine postings add PATH...      add job-posting text files (or folders of them)
     job-engine postmortem load           load the September 2026 post-mortem into the database
     job-engine postmortem tables         regenerate the post-mortem evidence tables
+    job-engine cv build CONTENT.yaml     check a CV content file against the profile, render the PDF,
+                                         and re-read it the way an applicant-tracking system would
+    job-engine linkedin build CONTENT.yaml  LinkedIn profile text per language (checked like the CV)
     job-engine privacy-check             fail if any file git would commit contains private data
 """
 
@@ -14,7 +17,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from swiss_job_engine.paths import DATABASE_PATH, JOB_POSTINGS_DIR
+from swiss_job_engine.paths import DATABASE_PATH, EVIDENCE_DIR, JOB_POSTINGS_DIR, PROFILE_PATH
 
 
 def _open_database():
@@ -77,6 +80,63 @@ def postmortem_tables(_: argparse.Namespace) -> int:
     return 0
 
 
+def cv_build(args: argparse.Namespace) -> int:
+    import yaml
+
+    from swiss_job_engine.documents.cv_content import check_traceability, load_cv_content
+    from swiss_job_engine.documents.cv_pdf import render_cv_pdf
+    from swiss_job_engine.parsing.cv_parser import load_cv_pdf
+
+    content_path = Path(args.content)
+    profile = yaml.safe_load(PROFILE_PATH.read_text(encoding="utf-8"))
+    content = load_cv_content(content_path, profile, EVIDENCE_DIR)
+
+    problems = check_traceability(content, profile)
+    print(f"traceability: {'OK' if not problems else f'{len(problems)} problem(s)'}")
+    for prob in problems:
+        print(f"  - {prob}")
+    if problems and not args.force:
+        print("not rendered — fix the content or the profile (or use --force to preview)")
+        return 1
+
+    out = content_path.parent / f"{content.name.replace(' ', '_')}_CV_{content.language.upper()}.pdf"
+    render_cv_pdf(content, out)
+    doc = load_cv_pdf(out)
+    a = doc.analysis
+    print(f"rendered: {out}")
+    print(f"pages: {doc.pages}  |  words: {a.word_count}  |  photo: {'yes' if doc.photo_on_page1 else 'no'}")
+    print(f"permit statement on line: {a.permit_line_index}  |  languages section: {a.has_languages_section}")
+    print(f"roles recovered by parser: {len(a.roles)}  |  unreadable glyphs: {a.garbage_tokens}")
+    for r in a.roles:
+        ok = "ok " if r.start_ok and r.end_ok and r.bullets else "!! "
+        print(f"  {ok}{r.title}  @  {r.company}  ({r.period}, {r.bullets} bullets)")
+    print("parse defects: " + ("none" if not a.defects else ""))
+    for d in a.defects:
+        print(f"  - {d}")
+    return 0 if not a.defects and doc.pages <= 2 else 1
+
+
+def linkedin_build(args: argparse.Namespace) -> int:
+    import yaml
+
+    from swiss_job_engine.documents.linkedin import build_linkedin
+
+    content_path = Path(args.content)
+    profile = yaml.safe_load(PROFILE_PATH.read_text(encoding="utf-8"))
+    texts, problems = build_linkedin(content_path, profile)
+    print(f"checks: {'OK' if not problems else f'{len(problems)} problem(s)'}")
+    for prob in problems:
+        print(f"  - {prob}")
+    if problems and not args.force:
+        print("not written — fix the content or the profile (or use --force to preview)")
+        return 1
+    for lang, md in texts.items():
+        out = content_path.parent / f"linkedin_profile_{lang}.md"
+        out.write_text(md, encoding="utf-8")
+        print(f"written: {out}")
+    return 0
+
+
 def privacy_check(_: argparse.Namespace) -> int:
     from swiss_job_engine.privacy_check import scan, tracked_files
 
@@ -103,6 +163,18 @@ def build_parser() -> argparse.ArgumentParser:
     pm = sub.add_parser("postmortem", help="September 2026 diagnosis").add_subparsers(dest="action", required=True)
     pm.add_parser("load", help="load post-mortem data into the database").set_defaults(fn=postmortem_load)
     pm.add_parser("tables", help="regenerate the evidence tables report").set_defaults(fn=postmortem_tables)
+
+    cv = sub.add_parser("cv", help="CV documents").add_subparsers(dest="action", required=True)
+    build = cv.add_parser("build", help="check, render and re-read a CV from a content file")
+    build.add_argument("content", help="path to cv_content.yaml")
+    build.add_argument("--force", action="store_true", help="render even if traceability fails (preview only)")
+    build.set_defaults(fn=cv_build)
+
+    li = sub.add_parser("linkedin", help="LinkedIn profile text").add_subparsers(dest="action", required=True)
+    lib = li.add_parser("build", help="check and write LinkedIn texts from a content file")
+    lib.add_argument("content", help="path to linkedin_content.yaml")
+    lib.add_argument("--force", action="store_true", help="write even if checks fail (preview only)")
+    lib.set_defaults(fn=linkedin_build)
 
     sub.add_parser("privacy-check", help="scan committable files for private data").set_defaults(fn=privacy_check)
     return p

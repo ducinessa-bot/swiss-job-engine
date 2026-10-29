@@ -1,0 +1,250 @@
+"""CV content: wording lives in a content file; facts come from the profile.
+
+A content file (YAML) holds only what is *written* — headline, summary, skill groups, and the
+bullets for each role. Everything that is a *fact* — job titles, employers, dates, team sizes,
+education, certificates, contact details — is read from profile.yaml by id, so a CV cannot
+misstate a title or a date.
+
+Every bullet cites the profile achievements it is based on (`sources`). `check_traceability`
+then verifies that every number in the text appears in those sources — the first, mechanical
+layer of the Critic. Numbers that are derived (e.g. a career span) must be declared under
+`derived:` with how they were computed, so a reviewer can see them.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+_NUMBER = re.compile(r"(?<![\w.])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)")
+
+
+@dataclass
+class Bullet:
+    text: str
+    sources: list[str]
+
+
+@dataclass
+class RoleBlock:
+    role_id: str
+    employer_line: str
+    dates: str
+    title: str
+    team_note: str | None
+    bullets: list[Bullet]
+    scope: Bullet | None = None  # one line: what the role was responsible for
+
+
+@dataclass
+class CVContent:
+    language: str
+    name: str
+    headline: str
+    address: str
+    contact_items: list[str]
+    details_items: list[str]
+    photo_path: Path | None
+    photo_crop: tuple[int, int, int, int] | None
+    summary: Bullet
+    languages_line: Bullet
+    skill_groups: list[tuple[str, str]]
+    roles: list[RoleBlock]
+    education: list[dict[str, Any]]
+    certifications: list[str]
+    footer: str
+    derived: dict[str, str] = field(default_factory=dict)
+
+
+# --- formatting helpers ----------------------------------------------------------------------
+
+
+def month_year(value: Any) -> str:
+    """'2026-05' / date -> '05/2026'."""
+    s = str(value)
+    m = re.match(r"(\d{4})-(\d{1,2})", s)
+    return f"{int(m.group(2)):02d}/{m.group(1)}" if m else s
+
+
+def _team_note(role: dict) -> str | None:
+    dr = role.get("direct_reports")
+    if isinstance(dr, dict) and dr.get("count"):
+        levels = dr.get("levels", "")
+        noun = "analysts" if "analyst" in str(levels) else "people"
+        return f"Team of {dr['count']} {noun}" if noun == "analysts" else f"Team: {levels}"
+    return None
+
+
+def _employer_line(role: dict, all_roles: list[dict]) -> str:
+    """'Employer — unit/industry, location', filling gaps from other roles at the same employer."""
+    same = [r for r in all_roles if r["employer"] == role["employer"]]
+    pick = lambda key: role.get(key) or next((r[key] for r in same if r.get(key)), None)  # noqa: E731
+    descriptor = pick("unit") or pick("industry")
+    if descriptor:
+        descriptor = descriptor[0].upper() + descriptor[1:]
+    location = pick("location")
+    tail = ", ".join(x for x in (descriptor, location) if x)
+    return f"{role['employer']} — {tail}" if tail else role["employer"]
+
+
+# --- loading ---------------------------------------------------------------------------------
+
+_MONTHS = "January February March April May June July August September October November December".split()
+
+
+def _details_items(c: dict, profile: dict) -> list[str]:
+    """Permit wording from the content file; nationality, birth date, availability from the profile."""
+    ident = profile["identity"]
+    items = [c["permit_statement"], "Nationality: " + ", ".join(ident["nationality"]["value"])]
+    if ident["date_of_birth"].get("show_on_cv", True):
+        dob = str(ident["date_of_birth"]["value"])  # YYYY-MM-DD
+        items.append(f"Born {dob[8:10]}.{dob[5:7]}.{dob[0:4]}")
+    start = str(profile.get("targets", {}).get("availability", {}).get("earliest_start", ""))
+    if len(start) >= 7:
+        items.append(f"Available from {_MONTHS[int(start[5:7]) - 1]} {start[:4]}")
+    return items
+
+
+
+def load_cv_content(content_path: Path, profile: dict, evidence_dir: Path) -> CVContent:
+    c = yaml.safe_load(content_path.read_text(encoding="utf-8"))
+    ident = profile["identity"]
+    roles_by_id = {r["id"]: r for r in profile["experience"]}
+
+    roles: list[RoleBlock] = []
+    for block in c["experience"]:
+        role = roles_by_id[block["role"]]  # KeyError = content cites a role the profile lacks
+        roles.append(RoleBlock(
+            role_id=role["id"],
+            employer_line=_employer_line(role, profile["experience"]),
+            dates=f"{month_year(role['start'])} – {month_year(role['end'])}",
+            title=(f"{role['title']} ({role['title_descriptor_allowed']})"
+                   if block.get("title_descriptor") and role.get("title_descriptor_allowed") else role["title"]),
+            team_note=_team_note(role) if block.get("show_team", True) else None,
+            bullets=[Bullet(b["text"], b.get("sources", [])) for b in block.get("bullets", [])],
+            scope=Bullet(block["scope"]["text"], block["scope"].get("sources", [])) if block.get("scope") else None,
+        ))
+
+    education = []
+    for e in profile["education"]:
+        extra = c.get("education_notes", {}).get(e["degree"], {})
+        dates = e.get("dates", {})
+        raw_notes = extra.get("bullets") or ([{"text": extra["text"], "sources": extra.get("sources", [])}]
+                                             if extra.get("text") else [])
+        education.append({
+            "degree": extra.get("display_degree", e["degree"]),  # shorter label, same degree
+            "institution": e["institution"],
+            "dates": f"{month_year(dates.get('start'))} – {month_year(dates.get('end'))}",
+            "notes": [Bullet(n["text"], n.get("sources", [])) for n in raw_notes],
+        })
+
+    certifications = []
+    for cert in profile.get("certifications", []):
+        if cert["name"].startswith("IELTS"):
+            continue  # shown under languages
+        year = str(cert.get("awarded", ""))[:4]
+        issuer = cert.get("issuer", "").split(",")[0]
+        certifications.append(f"{cert['name']} — {issuer}, {year}")
+
+    photo = None
+    if c.get("photo"):
+        photo = evidence_dir / c["photo"]["file"]
+    links = ident.get("links", {})
+    return CVContent(
+        language=c.get("language", "en"),
+        name=ident["display_name"]["value"],
+        headline=c["headline"],
+        address=ident["address"]["value"],
+        contact_items=[ident["phone"]["value"], ident["email"]["value"], *[links[k] for k in ("linkedin", "github") if links.get(k)]],
+        details_items=_details_items(c, profile),
+        photo_path=photo,
+        photo_crop=tuple(c["photo"]["crop"]) if c.get("photo", {}).get("crop") else None,
+        summary=Bullet(c["summary"]["text"], c["summary"].get("sources", [])),
+        languages_line=Bullet(c["languages"]["text"], c["languages"].get("sources", [])),
+        skill_groups=[(g["label"], g["items"]) for g in c["skills"]],
+        roles=roles,
+        education=education,
+        certifications=certifications,
+        footer=c.get("footer", ""),
+        derived={str(k): v for k, v in (c.get("derived") or {}).items()},
+    )
+
+
+# --- traceability (mechanical Critic layer) --------------------------------------------------
+
+
+def _numbers(text: str) -> set[str]:
+    out = set()
+    for m in _NUMBER.finditer(text):
+        n = m.group(1).replace(",", "")
+        if re.fullmatch(r"(19|20)\d{2}", n):  # years are checked by the dates, not here
+            continue
+        out.add(n.rstrip("0").rstrip(".") if "." in n else n)
+    return out
+
+
+def _with_rounding(numbers: set[str]) -> set[str]:
+    """A source value of 79.40 may be written as 79 (marks, percentages)."""
+    out = set(numbers)
+    for n in numbers:
+        if "." in n:
+            out.add(str(round(float(n))))
+    return out
+
+
+def _source_texts(profile: dict) -> dict[str, str]:
+    """Every citable id -> all text and metric values under it, flattened."""
+    index: dict[str, str] = {}
+
+    def flatten(node) -> str:
+        if isinstance(node, dict):
+            return " ".join(flatten(v) for v in node.values())
+        if isinstance(node, list):
+            return " ".join(flatten(v) for v in node)
+        if isinstance(node, float):
+            # 0.79 is citable as 79 (%); 0.5 as 50
+            return f"{node} {round(node * 100, 6):g}"
+        return str(node)
+
+    for role in profile.get("experience", []):
+        index[role["id"]] = flatten({k: v for k, v in role.items() if k != "achievements"})
+        for a in role.get("achievements", []):
+            index[a["id"]] = flatten(a)
+    for edu in profile.get("education", []):
+        for proj in edu.get("individual_projects", []):
+            if proj.get("id"):
+                index[proj["id"]] = flatten(proj)
+    for section in ("identity", "work_authorisation", "languages", "education", "certifications", "skills", "targets"):
+        if section in profile:
+            index[section] = flatten(profile[section])
+    return index
+
+
+def check_traceability(content: CVContent, profile: dict) -> list[str]:
+    """Problems found; empty list = every number traced and every cited id exists."""
+    index = _source_texts(profile)
+    problems: list[str] = []
+    blocks: list[tuple[str, Bullet]] = [("summary", content.summary), ("languages", content.languages_line)]
+    for r in content.roles:
+        if r.scope:
+            blocks.append((f"{r.role_id} scope", r.scope))
+        blocks += [(f"{r.role_id} bullet {i + 1}", b) for i, b in enumerate(r.bullets)]
+    for e in content.education:
+        blocks += [(f"education {e['degree']} note {i + 1}", n) for i, n in enumerate(e["notes"])]
+
+    for where, b in blocks:
+        missing_ids = [s for s in b.sources if s not in index]
+        if missing_ids:
+            problems.append(f"{where}: cites unknown source ids {missing_ids}")
+        if not b.sources:
+            problems.append(f"{where}: no sources cited")
+            continue
+        pool = _with_rounding(_numbers(" ".join(index.get(s, "") for s in b.sources)))
+        for n in sorted(_numbers(b.text)):
+            if n not in pool and n not in content.derived:
+                problems.append(f"{where}: number '{n}' not found in cited sources {b.sources}")
+    return problems

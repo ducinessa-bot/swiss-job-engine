@@ -53,7 +53,7 @@ system's first job is to *stop* weak applications (the Scorer), not to produce m
 | **Scout** | Collects postings from job-alert emails, official career-page feeds and agency listings (no scraping). Deduplicates. | planned (M2) |
 | **Scorer** | Screens every posting against the profile like a strict Swiss recruiter; only `apply`/`stretch` reach the candidate. | planned (M2) — rubric exists |
 | **Tailor** | CV + cover letter per role, from the profile only; German or English. | planned (M3) |
-| **Critic** | Adversarial review of every Tailor output: every claim traced to the profile, ATS parse, Swiss conventions. Loops until pass. | planned (M3) — CV parse checks exist |
+| **Critic** | Adversarial review of every Tailor output: every claim traced to the profile, ATS parse, Swiss conventions. Loops until pass. | planned (M3) — number traceability and ATS re-read already run on every CV build |
 | **Market analyst** | Skill/tool frequency by role family, changes since last run, German-requirement share. | planned (M4) |
 | **Curator** | Turns the market gap list into courses, certificates, meetups within the runway. | planned (M4) |
 | **Connector** | Company research and **drafted** outreach. Never sends. Logs what the candidate sent. | planned (M5) |
@@ -71,7 +71,7 @@ saying what it holds, what to do there, and what comes next.
 | 0 | [`0_diagnosis_sept_2026/`](0_diagnosis_sept_2026/) | Why the first applications failed — read the report first | ✅ done |
 | 1 | [`1_my_profile/`](1_my_profile/) | **Start here.** Career facts with sources; the only facts agents may use | ✅ done |
 | 2 | [`2_job_postings_found/`](2_job_postings_found/) | Every posting collected (applied to or not), de-duplicated | ✅ store ready · Scout next |
-| 3 | [`3_tailored_cvs_and_letters/`](3_tailored_cvs_and_letters/) | CV + cover letter per role, checked before you see it | Milestone 3 |
+| 3 | [`3_tailored_cvs_and_letters/`](3_tailored_cvs_and_letters/) | CV + cover letter per role, checked before you see it | ✅ master CV · tailoring in Milestone 3 |
 | 4 | [`4_application_tracker/`](4_application_tracker/) | The database: postings, scores, applications, contacts, costs | ✅ done |
 | 5 | [`5_networking/`](5_networking/) | Company briefings and outreach **drafts** — you send them yourself | Milestone 5 |
 | 6 | [`6_market_insights/`](6_market_insights/) | What the market asks for, and the skill gaps to close | Milestone 4 |
@@ -82,7 +82,7 @@ are the machinery:
 
 | Folder | What it is |
 |---|---|
-| [`system_code/`](system_code/swiss_job_engine/) | All code: `database/` (schema + queries), `job_postings/` (adding, de-duplicating, classifying), `parsing/` (CVs, posting files, language detection), `postmortem/` (step 0), `privacy_check.py`, `cli.py` (the `job-engine` command) |
+| [`system_code/`](system_code/swiss_job_engine/) | All code: `database/` (schema + queries), `job_postings/` (adding, de-duplicating, classifying), `parsing/` (CVs, posting files, language detection), `documents/` (CV and LinkedIn building and checks), `postmortem/` (step 0), `privacy_check.py`, `cli.py` (the `job-engine` command) |
 | [`system_agent_instructions/`](system_agent_instructions/) | Versioned instructions for the agents (e.g. the screening rubric) |
 | [`system_example_data/`](system_example_data/) | Fictional postings to try the pipeline without private data |
 | [`system_tests/`](system_tests/) | Unit tests (synthetic data only) |
@@ -129,7 +129,12 @@ SWISS_JOB_ENGINE_WORKSPACE=/tmp/job-engine-demo uv run job-engine database summa
 | `job-engine postings add PATH…` | Add posting text files or folders |
 | `job-engine postmortem load` | Load the September 2026 diagnosis into the database |
 | `job-engine postmortem tables` | Regenerate the post-mortem evidence tables |
+| `job-engine cv build CONTENT.yaml` | Check a CV content file against the profile (every number must trace to a cited source), render the PDF, and re-read it like an applicant-tracking system |
+| `job-engine linkedin build CONTENT.yaml` | LinkedIn profile text (headline, About, roles, education) in each configured language — numbers traced to the profile in every language, LinkedIn character limits enforced |
 | `job-engine privacy-check` | Fail if anything git would commit contains private data |
+
+If your system blocks the generated `job-engine` launcher (e.g. Windows Smart App Control),
+run any command as `uv run python -m swiss_job_engine.cli <command>` — same behaviour.
 
 Posting text files use a small header followed by the posting text — see
 [`system_example_data/job_postings/`](system_example_data/job_postings/).
@@ -168,6 +173,9 @@ This repository is public; the candidate's data is not.
   references, so inflation is a real risk, not a style issue.
 - **Duplicates are kept, not dropped.** Re-posts and agency copies are linked to the original:
   useful signal for Scout, counted once by the Market analyst.
+- **CV wording separate from CV facts.** A CV content file holds only wording; titles, employers,
+  dates, education and contact details are pulled from the profile by id, and every number in a
+  bullet must appear in the profile entries it cites. A CV cannot misstate a title or a metric.
 - **Versioned prompts.** Agent instructions live in `system_agent_instructions/` and their version is stored with
   every score.
 
@@ -209,5 +217,12 @@ This repository is public; the candidate's data is not.
 
 ### Note for Windows + OneDrive users
 
-OneDrive locks files inside `.venv` while syncing. Keep the virtual environment outside the
-synced folder, e.g. set `UV_PROJECT_ENVIRONMENT=C:\venvs\swiss-job-engine` before `uv sync`.
+OneDrive locks files inside `.venv` while syncing, which breaks installs. Keep the virtual
+environment outside the synced folder and let uv copy files instead of hard-linking them:
+
+```powershell
+setx UV_PROJECT_ENVIRONMENT "%USERPROFILE%\.venvs\swiss-job-engine"
+setx UV_LINK_MODE copy
+```
+
+Then open a new terminal and run `uv sync`.
