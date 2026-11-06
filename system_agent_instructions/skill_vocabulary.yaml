@@ -1,0 +1,37 @@
+# Skills the Market analyst counts in postings. Add a line to start tracking a new skill.
+#   pattern: regular expression, case-insensitive, matched against the posting text
+#   profile: the skill's exact name in profile.yaml, used to read the candidate's level.
+#            No `profile` means the profile lists no such skill (level 0).
+skills:
+  - {skill: SQL, pattern: '\bsql\b', profile: "SQL"}
+  - {skill: Power BI, pattern: 'power\s?bi', profile: "Power BI"}
+  - {skill: DAX, pattern: '\bdax\b', profile: "Power BI"}
+  - {skill: Tableau, pattern: '\btableau\b', profile: "Tableau"}
+  - {skill: Looker, pattern: '\blooker\b'}
+  - {skill: Qlik, pattern: '\bqlik'}
+  - {skill: Excel, pattern: '\bexcel\b', profile: "Excel"}
+  - {skill: VBA, pattern: '\bvba\b', profile: "VBA"}
+  - {skill: Python, pattern: '\bpython\b', profile: "Python (pandas)"}
+  - {skill: R, pattern: '(?:\bR\s*(?:,|/|and|und|oder|or)\s*(?:python|sql)|(?:python|sql)\s*(?:,|/|and|und|oder|or)\s*R\b)'}
+  - {skill: PySpark or Spark, pattern: '\b(?:py)?spark\b', profile: "PySpark"}
+  - {skill: Databricks, pattern: '\bdatabricks\b', profile: "Databricks"}
+  - {skill: Snowflake, pattern: '\bsnowflake\b'}
+  - {skill: dbt, pattern: '\bdbt\b'}
+  - {skill: Microsoft Fabric, pattern: '\b(?:ms |microsoft )?fabric\b'}
+  - {skill: Azure, pattern: '\bazure\b'}
+  - {skill: AWS, pattern: '\baws\b'}
+  - {skill: GCP or BigQuery, pattern: '\b(?:gcp|bigquery|google cloud)\b'}
+  - {skill: SAP, pattern: '\bsap\b', profile: "SAP (MRP/MM)"}
+  - {skill: Git, pattern: '\bgit(?:hub|lab)?\b', profile: "Git/GitHub"}
+  - {skill: ETL or data pipelines, pattern: '\betl\b|\belt\b|data pipeline|datenpipeline', profile: "Data engineering / ETL"}
+  - {skill: Data modelling, pattern: 'data model|datenmodell|star schema|sternschema|dimensional model', profile: "Power BI"}
+  - {skill: Data warehouse, pattern: 'data ?warehouse|\bdwh\b'}
+  - {skill: Machine learning, pattern: 'machine learning|maschinelles lernen|\bml\b', profile: "Machine learning (supervised, feature selection)"}
+  - {skill: Statistics, pattern: '\bstatisti', profile: "Statistical modelling (regression, validation)"}
+  - {skill: A/B testing, pattern: 'a/b[- ]test|experiment(?:al)? design', profile: "A/B testing / experimental design"}
+  - {skill: Forecasting, pattern: 'forecast|prognose', profile: "Demand & supply planning (MRP, safety stock, ABC, reorder point)"}
+  - {skill: Generative AI or LLM, pattern: 'generative ai|genai|\bllm\b|copilot|prompt engineering', profile: "Microsoft Copilot (GenAI analysis)"}
+  - {skill: KPI and reporting, pattern: '\bkpis?\b|reporting|kennzahlen', profile: "KPI design & performance frameworks"}
+  - {skill: Stakeholder management, pattern: 'stakeholder', profile: "Stakeholder management up to VP/C-level"}
+  - {skill: Process improvement, pattern: 'process improvement|prozessoptimierung|prozessverbesserung|lean|six sigma', profile: "Process mapping & improvement (BPMN, 5W2H, DMAIC, Lean)"}
+  - {skill: Agile, pattern: '\bagile?\b|\bscrum\b'}

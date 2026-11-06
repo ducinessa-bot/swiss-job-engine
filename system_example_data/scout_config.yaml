@@ -1,0 +1,17 @@
+# Scout settings. Copy to 2_job_postings_found/scout_config.yaml (private) and edit.
+
+# Which emails count as job alerts, in Gmail search syntax. Add a board's sender when you subscribe to it.
+gmail_query: "from:(jobmail@jobs.ch OR info@jobs.ch OR recommender@my.jobscout24.ch OR jobup.ch OR ostjob.ch OR jobalerts-noreply@linkedin.com OR indeed.com) newer_than:3d"
+
+# Employers to watch. A `feed` is an official public jobs API. Supported types:
+#   greenhouse      boards-api.greenhouse.io/v1/boards/<board>/jobs
+#   lever           api.lever.co/v0/postings/<board>
+#   smartrecruiters api.smartrecruiters.com/v1/companies/<board>/postings
+# No feed? List the company anyway and rely on a job-board alert for its name.
+watchlist:
+  - {name: Example AG, feed: {type: greenhouse, board: exampleag}}
+  - {name: Example Without Feed}
+
+# Recruitment agencies: a channel of their own. Listings from these are tagged [agency].
+agencies:
+  - {name: Example Recruiters, website: "https://example.com", focus: data and analytics, contact: "", last_contact: ""}

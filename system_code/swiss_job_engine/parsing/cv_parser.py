@@ -47,7 +47,7 @@ _DOB = re.compile(r"\b(?:geb\.|dob|born|date of birth)\b", re.IGNORECASE)
 _SWISS_ADDRESS = re.compile(r"\b(\d{4})\s+([A-ZÄÖÜ][\wäöü-]+)\s+([A-Z]{2})\b")
 
 STANDARD_HEADINGS = {
-    "profile", "summary", "professional summary", "about me", "areas of expertise",
+    "profile", "profil", "summary", "professional summary", "about me", "areas of expertise",
     "experience", "professional experience", "work experience", "berufserfahrung",
     "education", "ausbildung", "skills", "kenntnisse", "languages", "sprachen",
     "certifications", "zertifikate", "projects", "references", "referenzen",

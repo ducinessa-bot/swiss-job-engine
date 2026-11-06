@@ -13,7 +13,7 @@ from pathlib import Path
 
 import yaml
 
-from swiss_job_engine.documents.cv_content import _numbers, _source_texts, _with_rounding
+from swiss_job_engine.documents.cv_content import _numbers, _source_texts, _with_rounding, normalise_numbers
 
 LIMITS = {"headline": 220, "about": 2600, "description": 2000}
 MONTHS = {
@@ -26,14 +26,6 @@ LABELS = {
     "de": ("Slogan", "Info", "Berufserfahrung", "Ausbildung", "Kenntnisse", "Heute"),
     "pt": ("Título", "Sobre", "Experiência", "Formação acadêmica", "Competências", "o momento"),
 }
-
-
-def normalise_numbers(text: str, lang: str) -> str:
-    """German/Portuguese number formats -> the dotted form used by the profile ('15.000' -> '15000', '0,95' -> '0.95')."""
-    if lang in ("de", "pt"):
-        text = re.sub(r"(?<=\d)\.(?=\d{3}\b)", "", text)
-        text = re.sub(r"(?<=\d),(?=\d)", ".", text)
-    return text
 
 
 def _date(value, lang: str) -> str:

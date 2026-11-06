@@ -1,0 +1,304 @@
+# How to use and update the job engine yourself
+
+A practical guide: how the files connect, and step-by-step recipes for the things you will want
+to change without help. (For the technical design, see `README.md`.)
+
+---
+
+## 1. The big picture — how the files connect
+
+```
+   FACTS                         WORDING                          RESULT
+   (what is true)                (how it is said)                 (what you send)
+
+   1_my_profile/                 3_tailored_cvs_and_letters/
+   profile.yaml  ───────────┬──► master_cv_en/cv_content.yaml ──► <Your_Name>_CV_EN.pdf  
+   (titles, dates, numbers, │                                       (job cv build …)
+    skills, evidence)       │
+                            └──► linkedin_profile/               ──► linkedin_profile_en.md
+                                 linkedin_content.yaml               linkedin_profile_de.md
+                                                                     linkedin_profile_pt.md
+                                                                     (job linkedin build …)
+```
+
+**Three rules hold everything together:**
+
+1. **`profile.yaml` is the only source of facts.** Job titles, employers, dates, cities, team
+   sizes, education, certificates and contact details are typed **only there**. The CV and
+   LinkedIn copy them automatically — so if a date is wrong, you fix it once in the profile and
+   both documents follow.
+2. **Content files hold only wording.** `cv_content.yaml` and `linkedin_content.yaml` contain the
+   summary and the bullet texts. Each bullet lists its `sources:` — the profile entries it is
+   based on.
+3. **The build checks before it produces anything.** Every number you write in a bullet must
+   exist in the profile entries listed in its `sources:`. If not, the PDF is **not** created and
+   you get a message saying which number and which bullet. This is what stops an inflated or
+   mistyped number from ever reaching a recruiter.
+
+So the order of work is always: **fact first (profile) → wording second (content file) → build.**
+
+---
+
+## 2. Opening the terminal (once per session)
+
+1. Open the `swiss-job-engine` folder in File Explorer.
+2. Right-click an empty area → **Open in Terminal** (this opens PowerShell in the right folder).
+3. Type commands as shown below, starting with `.\job`.
+
+`.\job` is a shortcut file in this folder (`job.cmd`). It starts Python with the right settings,
+so you never need to type the long commands.
+
+---
+
+## 3. Recipes
+
+### A. Rebuild the CV after any change
+```
+.\job cv build 3_tailored_cvs_and_letters\master_cv_en\cv_content.yaml
+```
+Read the first line of the output:
+- `traceability: OK` and `parse defects: none` → done. The new PDF is in `master_cv_en\`.
+- anything else → see **section 5** (what the messages mean).
+
+> Close the PDF in your viewer before rebuilding — Windows won't let the file be replaced while
+> it is open.
+
+### B. Rebuild the LinkedIn texts
+```
+.\job linkedin build 3_tailored_cvs_and_letters\linkedin_profile\linkedin_content.yaml
+```
+Then open `linkedin_profile_en.md` (or `_de`, `_pt`) and copy each block into the matching
+LinkedIn field (Headline, About, each Experience entry, Education, Skills).
+
+### C. Change how something is **worded** on the CV
+1. Open `3_tailored_cvs_and_letters\master_cv_en\cv_content.yaml` (Notepad, VS Code…).
+2. Find the role (`- role: rededor`, `- role: ipiranga_pmc`, …) and edit the `text:` of a bullet,
+   or the `scope:` line.
+3. Save and run recipe **A**.
+
+### D. Change a **fact** (date, title, city, a result, a new certificate)
+1. Open `1_my_profile\profile.yaml` and find the entry:
+   - a job → under `experience:`, look for its `id:` (e.g. `id: americanas_dpc`)
+   - a result → under that job's `achievements:` (each has its own `id:`, e.g. `am_green_belt`)
+   - education / certificates / languages → their own sections near the top
+2. Edit the value. If you have a document proving it, save it in `1_my_profile\evidence\` and
+   mention it in the entry.
+3. Run recipes **A** and **B** — both documents pick up the change.
+
+*Example — when your UCL result arrives:* in `profile.yaml`, under `education:` → MSc, change
+`classification: {value: pending …}` to the awarded classification; then in `cv_content.yaml`
+replace "final classification pending" with it, and rebuild.
+
+### E. Add a **new number** to a bullet
+The number must exist in the profile first.
+1. In `profile.yaml`, add it to the right achievement (in its `text:` or `metric:`).
+2. In the content file, write the bullet and make sure its `sources:` lists that achievement's `id`.
+3. Rebuild. If the check complains, the number in the text and the profile don't match exactly
+   (a mark of 79.40 may be written as 79; anything else must match).
+
+### F. Remove something from the CV but keep it for later
+Delete the bullet from `cv_content.yaml`. It stays in `profile.yaml`, so it can come back in a
+tailored CV when a job asks for it.
+
+### G. Make a CV and cover letter for a specific job
+```
+.\job tailor 42
+```
+(`42` is the job number from `.\job jobs`. Add `--language de` or `--language en` to override the
+posting's language.) Takes a few minutes and costs about $0.50 to $2. It writes a folder in
+`3_tailored_cvs_and_letters\` with both PDFs and `critic_report.md`. Read the report's
+**honest gaps**: they are what an interviewer will probe.
+
+If it says NOT PASSED, the required edits are listed. Make them in the folder's `cv_content.yaml` or
+`cover_letter.yaml` (never in the PDF), then re-check:
+```
+.\job critic 3_tailored_cvs_and_letters\<folder>
+```
+Running `tailor` again on the same job returns the same saved result, so edit by hand instead.
+**Always read the documents yourself before sending.** The checks can miss things.
+
+### H. Add a job posting you found
+1. Open the link from the alert and copy the posting's text from your browser.
+2. Paste it into a new `.txt` file in `2_job_postings_found\to_add\`, one posting per file. No header
+   is needed: the cheap model reads the title and employer.
+3. Add and screen it:
+   ```
+   .\job postings add
+   .\job score
+   ```
+Files move to `to_add\done\`. Duplicates are detected. Add `--url <link>` to keep the link, or
+`--listing 7` to mark alert listing #7 as handled.
+
+### I. See what is in the tracker
+```
+.\job database summary
+```
+
+### J. Publish code changes to GitHub
+Only code, instructions and READMEs are ever published — your profile, CVs, letters and
+database are excluded automatically. Before publishing, always run:
+```
+.\job privacy-check
+```
+It must say `privacy check: clean`. Then commit and push with GitHub Desktop (or `git`).
+
+### K. The daily routine
+```
+.\job daily
+```
+Reads new alerts and career feeds, screens new postings, and shows only what deserves your time:
+jobs worth applying to, alert listings to open, follow-ups due. Then:
+```
+.\job jobs            (the shortlist)
+.\job jobs --id 42    (one job: why, what matches, what's missing)
+.\job scout dismiss 3 5    (hide listings you've looked at)
+```
+Alerts contain only a title, company and link, and the engine doesn't visit job boards. So you decide
+which listings to open, then use recipe H. Postings from career feeds arrive complete.
+
+To run it automatically each morning, paste this once in a terminal in this folder. It's your
+choice; I haven't registered it:
+```
+schtasks /Create /TN "Swiss Job Engine daily" /SC DAILY /ST 07:30 /TR "\"%CD%\job.cmd\" daily"
+```
+The task only runs while your computer is on and logged in. Output isn't saved, so running it by hand
+is simpler at first. (GitHub Actions doesn't fit here: your data is deliberately not on GitHub.)
+
+### L. After you apply, and when you hear back
+```
+.\job applications add 42 --channel company_ats --folder <tailored folder name>
+.\job applications update 42 screen
+```
+Channels: `company_ats`, `easy_apply`, `agency_direct`, `referral`, `email`, `other`.
+Outcomes: `silent`, `rejected`, `screen`, `assessment`, `interview`, `offer`, `accepted`, `withdrawn`.
+The Strategist's numbers are only as good as this log.
+
+### M. Reach out to people
+```
+.\job connector brief "Company name"
+.\job connector brief "Company name" --job 42
+```
+Writes a briefing and German draft in `5_networking\` (about $0.30 to $1). **Nothing is sent.** Check
+each person's details on LinkedIn yourself, edit the draft, and send it by hand. Then log it:
+```
+.\job connector log --name "A Person" --company "Company name" --kind linkedin_note --summary "asked for advice on the MSCI work"
+.\job connector due
+```
+A reply is logged the same way with `--direction in`, which cancels the reminder.
+
+### N. Connect Gmail (once; only you can do this)
+The Scout reads alert emails with read-only access; it can't send, delete or change anything.
+1. At <https://console.cloud.google.com> create a project and enable the **Gmail API**.
+2. Under *Google Auth Platform*: set the audience to External, add yourself as a test user, then create
+   an OAuth client of type **Desktop app**. Download its JSON file.
+3. Save it as `4_application_tracker\gmail_credentials.json`. Keep it private; this folder isn't published.
+4. Run `.\job scout run`. A browser opens: sign in as your job-search Gmail and allow read access.
+
+In test mode, Google asks you to sign in again about every 7 days. Which emails count as alerts is the
+`gmail_query` line in `2_job_postings_found\scout_config.yaml`. Until Gmail is connected, the career feeds
+still run; you can also test with one saved email: `.\job scout run --from-file alert.txt --source jobs.ch`.
+
+### O. Change which companies and agencies are watched
+Edit `2_job_postings_found\scout_config.yaml`. Companies with official Greenhouse, Lever or SmartRecruiters
+feeds can be added with their `feed:`; others rely on alerts. Put quotes around a name like `"On"`, or YAML
+reads it as true. The agencies listed are well-known names that **haven't been checked for a Zurich data
+desk**: check them, and add your contact there.
+
+### P. Every two weeks: the market and what to learn
+```
+.\job market run
+.\job curator run
+```
+`market run` is free apart from a small web scan (about $0.10; add `--no-external` to skip it). It writes
+`6_market_insights\<date>_market.md` and `gap_list.yaml`, which the Curator and Strategist
+use. To track a new skill, add a line to `system_agent_instructions\skill_vocabulary.yaml`.
+**Check the "Thin evidence" line before paying for any course or exam.**
+
+### Q. Every week: the plan
+```
+.\job strategist run
+```
+Writes a one-page plan and four-month roadmap in `7_weekly_plan\` (about $0.20).
+
+### R. See what the agents have cost
+```
+.\job costs
+```
+Models, effort and score thresholds are in `system_agent_instructions\settings.yaml`. Repeating an identical
+request costs nothing because answers are saved. The cost excludes web searches ($0.01 each).
+
+### S. Use the agents from Claude Code
+In a Claude Code session in this folder: `/tailor 42`, `/critic <folder>`, `/connector Company` and
+`/linguist` (paste German text for a grammar and register review). `/tailor`, `/critic` and `/connector`
+run the commands above and use your API key; `/linguist` uses your Claude Code plan.
+
+---
+
+## 4. Editing YAML files safely
+
+`.yaml` files are plain text, but the spacing matters:
+
+- **Indentation is meaning.** Use spaces, never tabs. Keep new lines aligned with their neighbours.
+- **Long text** uses `text: >-` followed by indented lines — the lines are joined into one
+  paragraph. Keep the same indentation on every line of the paragraph.
+- **Quotes:** if a value contains a colon followed by a space (`: `), or starts with `[`, `{`,
+  `#`, `*` or `&`, wrap it in double quotes: `"like this: example"`.
+- **Lists of sources:** `sources: [am_green_belt, am_stockouts]` — ids separated by commas.
+- **Comments** start with `#` and are ignored.
+
+If you break the syntax, the build stops with a message like
+`yaml.scanner.ScannerError … line 82, column 31` — go to that line and check spacing or quotes.
+
+---
+
+## 5. What the messages mean
+
+| Message | Meaning | Fix |
+|---|---|---|
+| `number '14' not found in cited sources ['msc_predictive']` | A number in your text isn't in the profile entries listed in `sources:` | Correct the number, add the right id to `sources:`, or add the fact to the profile first (recipe E) |
+| `cites unknown source ids ['xyz']` | A `sources:` id doesn't exist in the profile | Check the spelling against the `id:` in `profile.yaml` |
+| `no sources cited` | A bullet has no `sources:` | Add the ids it is based on |
+| `KeyError: 'some_role'` | `- role:` points to a job id that isn't in the profile | Use an existing `id:` from `experience:` |
+| `characters > LinkedIn limit` | A LinkedIn text is too long for that field | Shorten it |
+| `Permit status only appears on non-empty line …` / other `parse defects` | The PDF would be read badly by applicant-tracking systems | Usually caused by an unusually long header line — shorten it |
+| `pages: 3` | CV too long | Remove bullets (recipe F) |
+| `PermissionError` when building | The PDF is open in a viewer | Close it and run again |
+| `ANTHROPIC_API_KEY is not set` | This terminal doesn't have the key | Open a new terminal |
+| `Gmail: not connected yet` | Recipe N hasn't been done | Do recipe N; feeds still run meanwhile |
+| `NOT PASSED after 3 rounds` | The Critic still wants changes | Make the listed edits in the folder's YAML files, then `.\job critic <folder>` |
+
+---
+
+## 6. Where everything is
+
+| Folder / file | What it holds | You edit it? |
+|---|---|---|
+| `1_my_profile\profile.yaml` | All facts about your career | **Yes** — facts |
+| `1_my_profile\career_history.md` | Readable version of your history (for you; not used by the builds) | Optional — keep in sync with the profile |
+| `1_my_profile\evidence\` | Letters, diplomas, certificates, slides, photo | Add documents |
+| `3_tailored_cvs_and_letters\master_cv_en\cv_content.yaml` | CV wording | **Yes** — wording |
+| `3_tailored_cvs_and_letters\linkedin_profile\linkedin_content.yaml` | LinkedIn wording, EN/DE/PT | **Yes** — wording |
+| `2_job_postings_found\` | Saved postings (one file each) | No — use recipe H |
+| `2_job_postings_found\scout_config.yaml` | Watched companies, agencies, alert senders | **Yes** — recipe O |
+| `2_job_postings_found\to_add\` | Postings you paste in | **Yes** — recipe H |
+| `system_agent_instructions\settings.yaml` | Models, thresholds, intervals | Optional |
+| `4_application_tracker\job_search.db` | The tracker database | No — use the commands |
+| `0_diagnosis_sept_2026\` | The September diagnosis report | Read only |
+| `system_code\`, `system_tests\`, `system_agent_instructions\` | The machinery | Only if you want to change how it works |
+| `job.cmd` | The `.\job` shortcut | No |
+
+---
+
+## 7. What exists today
+
+| Agent | Command | When | Tested on real data? |
+|---|---|---|---|
+| **Scout** | `scout run`, `daily` | daily | Real alert emails and live feeds yes; **Gmail connection no** (recipe N) |
+| **Scorer** | `score` | after Scout | Yes |
+| **Tailor + Critic** | `tailor`, `critic` | when you choose a job | Yes, English and German |
+| **Connector** | `connector brief`, `log`, `due` | when you choose a company | Yes |
+| **Market analyst** | `market run` | every 2 weeks | Yes, but only a few postings so far |
+| **Curator** | `curator run` | after each market run | Yes |
+| **Strategist** | `strategist run` | weekly | Yes |
+
+Not built: the dashboard. `.\job database summary`, `.\job jobs` and `.\job costs` cover it for now.

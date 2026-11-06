@@ -70,13 +70,22 @@ def month_year(value: Any) -> str:
     return f"{int(m.group(2)):02d}/{m.group(1)}" if m else s
 
 
-def _team_note(role: dict) -> str | None:
+def _team_note(role: dict, lang: str = "en") -> str | None:
     dr = role.get("direct_reports")
     if isinstance(dr, dict) and dr.get("count"):
-        levels = dr.get("levels", "")
-        noun = "analysts" if "analyst" in str(levels) else "people"
-        return f"Team of {dr['count']} {noun}" if noun == "analysts" else f"Team: {levels}"
+        levels = str(dr.get("levels", ""))
+        if "analyst" in levels:
+            return f"Team von {dr['count']} Analysten" if lang == "de" else f"Team of {dr['count']} analysts"
+        return f"Team: {levels}"
     return None
+
+
+def normalise_numbers(text: str, lang: str) -> str:
+    """German/Portuguese number formats -> the dotted form used by the profile ('15.000' -> '15000', '0,95' -> '0.95')."""
+    if lang in ("de", "pt"):
+        text = re.sub(r"(?<=\d)[.'’](?=\d{3}\b)", "", text)
+        text = re.sub(r"(?<=\d),(?=\d)", ".", text)
+    return text
 
 
 def _employer_line(role: dict, all_roles: list[dict]) -> str:
@@ -96,16 +105,23 @@ def _employer_line(role: dict, all_roles: list[dict]) -> str:
 _MONTHS = "January February March April May June July August September October November December".split()
 
 
+_MONTHS_DE = "Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split()
+
+
 def _details_items(c: dict, profile: dict) -> list[str]:
     """Permit wording from the content file; nationality, birth date, availability from the profile."""
     ident = profile["identity"]
-    items = [c["permit_statement"], "Nationality: " + ", ".join(ident["nationality"]["value"])]
+    de = c.get("language") == "de"
+    months = _MONTHS_DE if de else _MONTHS
+    nationality = {"Brazilian": "Brasilien"} if de else {}
+    items = [c["permit_statement"], ("Nationalität: " if de else "Nationality: ")
+             + ", ".join(nationality.get(n, n) for n in ident["nationality"]["value"])]
     if ident["date_of_birth"].get("show_on_cv", True):
         dob = str(ident["date_of_birth"]["value"])  # YYYY-MM-DD
-        items.append(f"Born {dob[8:10]}.{dob[5:7]}.{dob[0:4]}")
+        items.append(f"{'Geboren' if de else 'Born'} {dob[8:10]}.{dob[5:7]}.{dob[0:4]}")
     start = str(profile.get("targets", {}).get("availability", {}).get("earliest_start", ""))
     if len(start) >= 7:
-        items.append(f"Available from {_MONTHS[int(start[5:7]) - 1]} {start[:4]}")
+        items.append(f"{'Verfügbar ab' if de else 'Available from'} {months[int(start[5:7]) - 1]} {start[:4]}")
     return items
 
 
@@ -124,7 +140,7 @@ def load_cv_content(content_path: Path, profile: dict, evidence_dir: Path) -> CV
             dates=f"{month_year(role['start'])} – {month_year(role['end'])}",
             title=(f"{role['title']} ({role['title_descriptor_allowed']})"
                    if block.get("title_descriptor") and role.get("title_descriptor_allowed") else role["title"]),
-            team_note=_team_note(role) if block.get("show_team", True) else None,
+            team_note=_team_note(role, c.get("language", "en")) if block.get("show_team", True) else None,
             bullets=[Bullet(b["text"], b.get("sources", [])) for b in block.get("bullets", [])],
             scope=Bullet(block["scope"]["text"], block["scope"].get("sources", [])) if block.get("scope") else None,
         ))
@@ -244,7 +260,7 @@ def check_traceability(content: CVContent, profile: dict) -> list[str]:
             problems.append(f"{where}: no sources cited")
             continue
         pool = _with_rounding(_numbers(" ".join(index.get(s, "") for s in b.sources)))
-        for n in sorted(_numbers(b.text)):
+        for n in sorted(_numbers(normalise_numbers(b.text, content.language))):
             if n not in pool and n not in content.derived:
                 problems.append(f"{where}: number '{n}' not found in cited sources {b.sources}")
     return problems

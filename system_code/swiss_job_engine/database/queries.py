@@ -15,7 +15,7 @@ from typing import Any, Iterator
 
 from swiss_job_engine.job_postings.text_normalization import normalize_company
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def utcnow() -> str:

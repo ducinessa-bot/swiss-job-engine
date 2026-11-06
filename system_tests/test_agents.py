@@ -1,0 +1,308 @@
+"""Agents without network or API: parsing, rules, cost logging, market counts, funnel. All data is synthetic."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+
+from swiss_job_engine.agents import llm as llm_module
+from swiss_job_engine.agents import market, planning, scout
+from swiss_job_engine.agents.llm import LLM, LLMError, cost_usd, profile_for_llm
+from swiss_job_engine.agents.scorer import apply_caps, pre_screen
+from swiss_job_engine.agents.tailor import letter_problems, to_content
+from swiss_job_engine.database import queries as db
+
+ALERT_PLAIN = """1 new job for Data Analyst
+
+ ----------------------------------------
+Data Analyst Finance
+https://www.jobs.ch/en/vacancies/detail/aaaa-1111/?hash=x&uid=PERSONAL-ID&utm_source=mail
+Example Services AG, Bern
+
+>>Unsubscribe<<
+>>https://www.jobs.ch/en/account/job-alert/aaaa/?uid=PERSONAL-ID<<
+"""
+ALERT_INLINE = """Based on the jobs you viewed, we recommend:
+
+Teamlead Business Intelligence (80-100%) - https://www.jobs.ch/en/vacancies/detail/bbbb-2222/?uid=PERSONAL-ID&amp;x=1
+Beispiel &amp; Partner AG, Hergiswil
+Show all job recommendations - https://www.jobs.ch/en/job-recommendations/?source=x
+"""
+
+
+@pytest.fixture
+def conn():
+    c = db.connect(":memory:")
+    db.init_db(c)
+    return c
+
+
+def test_alert_title_above_link():
+    [item] = scout.parse_alert_text(ALERT_PLAIN, "jobs.ch")
+    assert (item.title, item.company, item.location) == ("Data Analyst Finance", "Example Services AG", "Bern")
+
+
+def test_alert_title_on_same_line_and_entities():
+    [item] = scout.parse_alert_text(ALERT_INLINE, "jobs.ch")
+    assert item.title == "Teamlead Business Intelligence (80-100%)"
+    assert item.company == "Beispiel & Partner AG"
+
+
+def test_personal_id_is_not_stored():
+    for text in (ALERT_PLAIN, ALERT_INLINE):
+        assert "PERSONAL-ID" not in scout.parse_alert_text(text)[0].url
+
+
+def test_same_job_from_two_alerts_counts_once(conn):
+    second = ALERT_PLAIN.replace("uid=PERSONAL-ID", "profile=other")
+    assert scout.store_listings(conn, scout.parse_alert_text(ALERT_PLAIN)) == 1
+    assert scout.store_listings(conn, scout.parse_alert_text(second)) == 0
+
+
+def test_tracker_links_are_told_apart_by_title():
+    a = scout.Listing("Data Analyst", "A AG", "Zürich", "https://click.my.jobs.ch/?qs=one", "x")
+    b = scout.Listing("BI Analyst", "B AG", "Zürich", "https://click.my.jobs.ch/?qs=two", "x")
+    assert scout.listing_key(a) != scout.listing_key(b)
+    assert scout.canonical_url(a.url) == a.url
+
+
+def test_agency_listing_is_tagged(conn):
+    config = {"agencies": [{"name": "Example Services AG"}]}
+    scout.store_listings(conn, scout.parse_alert_text(ALERT_PLAIN), config)
+    assert conn.execute("SELECT is_agency FROM listings").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("title,expected", [
+    ("Data Analyst", "open"),
+    ("Senior BI Analyst", "open"),
+    ("Data Engineer", "skip"),
+    ("Data Analyst / Data Scientist", "open"),  # real alert, once wrongly skipped
+    ("Head of Data", "skip"),
+    ("Junior Data Analyst", "skip"),
+    ("Sachbearbeiter:in Administration Technik", "skip"),
+    ("Applikationsverantwortliche/r Abacus, Power BI", "maybe"),
+])
+def test_triage(title, expected):
+    assert scout.triage(title)[0] == expected
+
+
+def test_feed_filter_keeps_data_roles_only():
+    assert scout.is_data_market("Data Scientist")
+    assert not scout.is_data_market("Retail Store Associate")
+    # real feed entries, once wrongly let through
+    assert not scout.is_data_market("Senior Lead - Footwear Design, Performance Running")
+    assert not scout.is_data_market("Store Advisor (Part time)")
+    assert scout.is_data_market("Data & Insights Consultant")
+
+
+def _requirements(**over):
+    return {"german_required": False, "german_level": "none", "german_quote": "", **over}
+
+
+def test_rules_skip_fluent_german_with_quote():
+    quote = "Fliessende Deutschkenntnisse sind Voraussetzung."
+    why, knockouts = pre_screen("Data Analyst", "data_analyst", _requirements(german_required=True, german_level="fluent", german_quote=quote))
+    assert "German" in why and knockouts == [quote]
+
+
+def test_rules_let_b2_and_plus_through():
+    assert pre_screen("Data Analyst", "data_analyst", _requirements(german_required=True, german_level="B2")) is None
+    assert pre_screen("Data Analyst", "data_analyst", _requirements(german_level="plus")) is None
+
+
+def test_rules_skip_excluded_family():
+    assert pre_screen("Data Engineer", "data_engineer", _requirements())
+    assert pre_screen("Data Analyst / Data Scientist", "data_scientist", _requirements()) is None
+
+
+THRESHOLDS = {"apply": 65, "stretch": 45}
+
+
+@pytest.mark.parametrize("given,family,expected", [
+    ({"verdict": "apply", "score": 80, "knockouts": []}, "data_analyst", "apply"),
+    ({"verdict": "apply", "score": 60, "knockouts": []}, "data_analyst", "stretch"),
+    ({"verdict": "stretch", "score": 30, "knockouts": []}, "data_analyst", "skip"),
+    ({"verdict": "apply", "score": 90, "knockouts": ["quote"]}, "data_analyst", "skip"),
+    ({"verdict": "apply", "score": 90, "knockouts": []}, "consulting", "stretch"),
+])
+def test_verdict_rules_override_the_model(given, family, expected):
+    assert apply_caps(given, family, THRESHOLDS)["verdict"] == expected
+
+
+class FakeClient:
+    """Stands in for the Anthropic client; records requests and returns canned text."""
+
+    def __init__(self, text="{}", stop_reason="end_turn"):
+        self.calls, self.text, self.stop_reason = [], text, stop_reason
+        self.messages = SimpleNamespace(create=self._create)
+        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+
+    def _create(self, **kwargs):
+        self.calls.append(kwargs)
+        usage = SimpleNamespace(input_tokens=1000, output_tokens=100, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+        return SimpleNamespace(stop_reason=self.stop_reason, usage=usage, content=[SimpleNamespace(type="text", text=self.text)])
+
+
+@pytest.fixture
+def llm_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm_module, "DATABASE_PATH", tmp_path / "job_search.db")
+
+
+def test_text_drops_the_model_thinking_aloud_before_a_search():
+    text = lambda t: SimpleNamespace(type="text", text=t)
+    response = SimpleNamespace(content=[text("I'll search."), SimpleNamespace(type="server_tool_use"),
+                                        SimpleNamespace(type="web_search_tool_result"), text("The "), text("answer.")])
+    assert LLM._text(response) == "The answer."
+
+
+def test_second_identical_call_is_free_and_logged_once(conn, llm_cache):
+    client = FakeClient('{"a": 1}')
+    llm = LLM(conn, "scorer", client)
+    schema = llm_module.obj(a=llm_module.INT)
+    assert llm.json("extraction", "system", "user", schema) == {"a": 1}
+    assert llm.json("extraction", "system", "user", schema) == {"a": 1}
+    assert len(client.calls) == 1
+    row = conn.execute("SELECT agent, input_tokens FROM runs").fetchall()
+    assert len(row) == 1 and row[0]["agent"] == "scorer" and row[0]["input_tokens"] == 1000
+    assert llm.spent_usd == pytest.approx(cost_usd("claude-haiku-5-5", 1000, 100, 0, 0))
+
+
+def test_extraction_uses_small_model_and_judgement_the_large_one(conn, llm_cache):
+    client = FakeClient('{"a": 1}')
+    llm = LLM(conn, "x", client)
+    schema = llm_module.obj(a=llm_module.INT)
+    llm.json("extraction", "s", "u1", schema)
+    llm.json("judgement", "s", "u2", schema)
+    assert [c["model"] for c in client.calls] == [llm.cfg["models"]["extraction"], llm.cfg["models"]["judgement"]]
+    assert client.calls[0]["model"] != client.calls[1]["model"]
+
+
+def test_refusal_and_cutoff_raise(conn, llm_cache):
+    for reason in ("refusal", "max_tokens"):
+        with pytest.raises(LLMError):
+            LLM(conn, "x", FakeClient(stop_reason=reason)).text("judgement", "s", reason)
+
+
+def test_contact_details_and_salary_floor_never_reach_the_api():
+    profile = {"identity": {"display_name": {"value": "Test"}, "phone": {"value": "+41 00"}, "email": {"value": "a@b.c"},
+                            "address": {"value": "Teststrasse 1"}, "date_of_birth": {"value": "2000-01-01"}},
+               "targets": {"salary_chf": {"minimum_gross_year": 12345}}, "references": [{"name": "Secret Ref"}]}
+    sent = profile_for_llm(profile)
+    for private in ("+41 00", "a@b.c", "Teststrasse", "2000-01-01", "12345", "Secret Ref"):
+        assert private not in sent
+
+
+def test_tailor_output_keeps_photo_and_derivations_from_master():
+    draft = {"experience": [{"role": "r", "title_descriptor": False, "show_team": True, "scope_text": "", "scope_sources": [], "bullets": []}],
+             "education_notes": [], "headline": "h", "permit_statement": "p", "summary": {}, "skills": [], "languages": {}, "footer": "f"}
+    content = to_content(draft, "de", {"photo": {"file": "x.jpg"}, "derived": {"10": "span"}})
+    assert content["photo"] == {"file": "x.jpg"} and content["derived"] == {"10": "span"} and "scope" not in content["experience"][0]
+
+
+def test_letter_numbers_must_exist_in_the_profile():
+    profile = {"experience": [{"id": "a", "achievements": [{"id": "x", "text": "Saved 40 hours"}]}], "education": [], "skills": {}, "languages": []}
+    letter = {"paragraphs": ["I saved 40 hours and 77 more."]}
+    problems = letter_problems(letter, "en", profile)
+    assert len(problems) == 1 and "77" in problems[0]
+
+
+VOCAB = market.Vocabulary({"SQL": market.re.compile(r"\bsql\b", market.re.I), "dbt": market.re.compile(r"\bdbt\b", market.re.I)},
+                          {"SQL": "SQL", "dbt": None})
+
+
+def _posting(text, family="data_analyst"):
+    return {"text": text, "role_family": family, "seniority": "mid", "requirements": None,
+            "language_requirements": json.dumps({"de": "C1"})}
+
+
+def test_snapshot_counts_by_family_and_not_pooled():
+    snap = market.build_snapshot([_posting("SQL and dbt"), _posting("SQL"), _posting("dbt", "data_engineer")], VOCAB, "2026-11-05")
+    assert snap["families"]["data_analyst"]["skills"] == {"SQL": 2, "dbt": 1}
+    assert snap["families"]["data_engineer"]["skills"] == {"dbt": 1}
+    assert snap["families"]["data_analyst"]["german"] == {"C1": 2}
+
+
+def _snap(count, n):
+    return {"date": "d", "families": {"data_analyst": {"n": n, "skills": {"dbt": count}}}}
+
+
+def test_rise_from_8_to_15_of_40_is_a_signal():
+    [signal] = market.signals(_snap(15, 40), _snap(8, 40))
+    assert (signal["before"], signal["now"]) == ("8/40", "15/40")
+
+
+@pytest.mark.parametrize("now,before", [
+    (_snap(9, 40), _snap(8, 40)),  # one more mention is noise
+    (_snap(2, 40), _snap(0, 40)),  # too few postings
+    (_snap(3, 4), _snap(0, 4)),  # family sample too small
+])
+def test_noise_is_not_a_signal(now, before):
+    assert market.signals(now, before) == []
+
+
+def test_first_run_has_no_signals():
+    assert market.signals(_snap(15, 40), None) == []
+
+
+def test_gap_list_ranks_missing_skills_and_ignores_excluded_families():
+    snap = market.build_snapshot([_posting("SQL dbt"), _posting("dbt"), _posting("SQL dbt", "data_engineer")], VOCAB, "2026-11-05")
+    profile = {"skills": {"tools": [{"name": "SQL", "level": 3}]}}
+    gaps = market.gap_list(snap, VOCAB, profile, [])
+    assert [g["skill"] for g in gaps["gaps"]] == ["dbt"]  # SQL at level 3 isn't a gap
+    assert gaps["gaps"][0]["asked_in"] == "2/2"  # the data engineer posting isn't counted
+    assert gaps["thin_evidence"] is True
+
+
+def _application(conn, key, channel, status, company_name="Acme AG", kind="direct"):
+    company = db.get_or_create_company(conn, company_name, kind=kind)
+    db.upsert_application(conn, key, company_id=company, title="Analyst", channel=channel, applied_at="2026-11-01", status=status)
+
+
+def test_funnel_by_channel_and_september_kept_apart(conn):
+    _application(conn, "2026-09:old", "easy_apply", "rejected")
+    _application(conn, "2026-09:recruiter", "easy_apply", "silent", "Recruiter AG", "agency")
+    _application(conn, "2026-09:test", "company_ats", "assessment", "Test AG")
+    _application(conn, "job:1", "company_ats", "silent")
+    _application(conn, "job:2", "agency_direct", "screen")
+    _application(conn, "job:3", "referral", "interview")
+    f = planning.funnel(conn)
+    assert f["september_batch"]["applied"] == 3
+    assert f["september_batch"]["screening_or_better"] == 0  # an online assessment isn't a call
+    assert f["september_by_channel"]["agency"]["applied"] == 1  # Easy Apply to a recruiter is the agency channel
+    assert f["since_engine"]["applied"] == 3
+    assert f["since_engine"]["screening_or_better"] == 2
+    assert f["since_engine_by_channel"]["agency"]["screening_or_better"] == 1
+    assert f["since_engine_by_channel"]["direct"]["replied"] == 0
+    assert f["since_engine_by_channel"]["referral"]["interview_or_better"] == 1
+
+
+def test_outreach_log_and_follow_up(conn):
+    planning.log_outreach(conn, name="A Person", company="Acme AG", kind="linkedin_note", summary="asked for advice", occurred="2026-11-01")
+    assert [r["name"] for r in planning.follow_ups_due(conn, "2026-11-08")] == ["A Person"]
+    assert planning.follow_ups_due(conn, "2026-11-07") == []
+
+
+def test_reply_cancels_the_follow_up(conn):
+    planning.log_outreach(conn, name="A Person", company="Acme AG", kind="linkedin_note", summary="note", occurred="2026-11-01")
+    planning.log_outreach(conn, name="A Person", company="Acme AG", kind="linkedin_message", summary="replied", direction="in", occurred="2026-11-03")
+    assert planning.follow_ups_due(conn, "2026-11-20") == []
+
+
+def test_connector_has_no_way_to_send():
+    source = (planning.__file__, scout.__file__)
+    for path in source:
+        text = open(path, encoding="utf-8").read()
+        assert "gmail.send" not in text and "gmail.modify" not in text
+    assert "linkedin.com" in planning.BLOCKED_DOMAINS
+    assert "gmail.readonly" in open(scout.__file__, encoding="utf-8").read()
+
+
+def test_market_due_follows_the_interval(tmp_path):
+    (tmp_path / "snapshots").mkdir()
+    assert market.due(date(2026, 11, 5), tmp_path) is True
+    (tmp_path / "snapshots" / "2026-11-01.json").write_text("{}")
+    assert market.due(date(2026, 11, 5), tmp_path) is False
+    assert market.due(date(2026, 11, 15), tmp_path) is True

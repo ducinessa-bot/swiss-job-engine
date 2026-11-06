@@ -43,6 +43,24 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS ix_jobs_family ON jobs(role_family);
 CREATE INDEX IF NOT EXISTS ix_jobs_company ON jobs(company_id);
 
+-- Job-alert entries: title, company, city and link only. The full posting text is added by hand
+-- (no scraping); it then becomes a row in `jobs`.
+CREATE TABLE IF NOT EXISTS listings (
+    id           INTEGER PRIMARY KEY,
+    url_key      TEXT NOT NULL UNIQUE,   -- sha1 of the link without tracking parameters
+    title        TEXT NOT NULL,
+    company      TEXT,
+    location     TEXT,
+    url          TEXT,
+    source       TEXT,
+    is_agency    INTEGER NOT NULL DEFAULT 0,
+    triage       TEXT NOT NULL CHECK (triage IN ('open','maybe','skip')),
+    triage_note  TEXT,
+    status       TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','added','dismissed')),
+    job_id       INTEGER REFERENCES jobs(id),
+    first_seen   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
 CREATE TABLE IF NOT EXISTS applications (
     id                     INTEGER PRIMARY KEY,
     app_key                TEXT NOT NULL UNIQUE,    -- stable human key, e.g. 'm0:sonova'

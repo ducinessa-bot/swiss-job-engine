@@ -46,6 +46,8 @@ def _private_terms() -> set[str]:
             walk(data.get("contacts", []))
             for name in ident.get("legal_names_seen", []):
                 terms.add(name["value"])
+    # File names often join names with underscores or hyphens ('First_Last_CV.pdf').
+    terms |= {t.replace(" ", sep) for t in list(terms) if " " in t for sep in ("_", "-")}
     # Short or generic values would cause false positives.
     return {t for t in terms if len(t) >= 6 and not t.lower().startswith(("pending", "inbox/"))}
 

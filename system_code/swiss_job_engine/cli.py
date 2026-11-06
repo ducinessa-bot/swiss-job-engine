@@ -2,7 +2,19 @@
 
     job-engine database setup            create (or upgrade) 4_application_tracker/job_search.db
     job-engine database summary          row counts, postings by role family
-    job-engine postings add PATH...      add job-posting text files (or folders of them)
+    job-engine daily                     Scout + Scorer + what deserves your attention today
+    job-engine scout run|list|dismiss    job alerts and official career feeds
+    job-engine postings add [PATH...]    add postings (default folder: 2_job_postings_found/to_add)
+    job-engine score                     screen every new posting
+    job-engine jobs [--id N]             the shortlist, or one job's full verdict
+    job-engine tailor JOB_ID             CV + cover letter, reviewed by the Critic until they pass
+    job-engine critic FOLDER             re-check a tailored folder after editing it by hand
+    job-engine connector brief|log|due   company briefing + German draft; log what you sent
+    job-engine applications add|update   record applications and their outcomes
+    job-engine market run                skills, languages and gaps across stored postings
+    job-engine curator run               gap list -> courses, certificates, meetups
+    job-engine strategist run            one-page weekly plan + four-month roadmap
+    job-engine costs                     API spend per agent
     job-engine postmortem load           load the September 2026 post-mortem into the database
     job-engine postmortem tables         regenerate the post-mortem evidence tables
     job-engine cv build CONTENT.yaml     check a CV content file against the profile, render the PDF,
@@ -14,7 +26,11 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import shutil
 import sys
+from datetime import date
 from pathlib import Path
 
 from swiss_job_engine.paths import DATABASE_PATH, EVIDENCE_DIR, JOB_POSTINGS_DIR, PROFILE_PATH
@@ -49,18 +65,311 @@ def database_summary(_: argparse.Namespace) -> int:
     return 0
 
 
-def postings_add(args: argparse.Namespace) -> int:
-    from swiss_job_engine.job_postings.ingest import PostingStore, ingest_posting_file
+def _profile() -> dict:
+    import yaml
 
-    conn, store = _open_database(), PostingStore(JOB_POSTINGS_DIR)
+    return yaml.safe_load(PROFILE_PATH.read_text(encoding="utf-8"))
+
+
+def _llm(conn, agent: str):
+    from swiss_job_engine.agents.llm import LLM
+
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise SystemExit("ANTHROPIC_API_KEY is not set in this terminal. Open a new terminal, or set the key, and run again.")
+    return LLM(conn, agent)
+
+
+def _store():
+    from swiss_job_engine.job_postings.ingest import PostingStore
+
+    return PostingStore(JOB_POSTINGS_DIR)
+
+
+def _spent(llm) -> None:
+    print(f"API cost of this run: ${llm.spent_usd:.3f}")
+
+
+def postings_add(args: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.scout import TO_ADD_DIR, add_posting_text
+
+    conn, store = _open_database(), _store()
+    default_folder = not args.paths
     files: list[Path] = []
-    for p in map(Path, args.paths):
+    for p in map(Path, args.paths or [TO_ADD_DIR]):
         files.extend(sorted(p.glob("*.txt")) if p.is_dir() else [p])
+    if not files:
+        print(f"nothing to add: paste each posting into its own .txt file in {TO_ADD_DIR}")
+        return 0
+    llm = _llm(conn, "scout")
     for f in files:
-        r = ingest_posting_file(conn, store, f)
+        r = add_posting_text(conn, store, llm, f, url=args.url)
         extra = f" (copy of job {r.duplicate_of}, similarity {r.similarity})" if r.duplicate_of else ""
-        print(f"{r.status:16} {r.jd_id}  {f.name}{extra}")
+        print(f"{r.status:16} job {r.job_id}  {f.name}{extra}")
+        if args.listing:
+            conn.execute("UPDATE listings SET status='added', job_id=? WHERE id=?", (r.job_id, args.listing))
+        if default_folder:
+            done = TO_ADD_DIR / "done"
+            done.mkdir(exist_ok=True)
+            shutil.move(str(f), done / f.name)
     conn.commit()
+    return 0
+
+
+def _print_listings(conn, include_maybe: bool = True) -> None:
+    triage = ("open", "maybe") if include_maybe else ("open",)
+    marks = ",".join("?" * len(triage))
+    rows = conn.execute(f"SELECT * FROM listings WHERE status='new' AND triage IN ({marks}) ORDER BY triage DESC, first_seen DESC", triage).fetchall()
+    if not rows:
+        print("no listings waiting")
+    for r in rows:
+        tag = " [agency]" if r["is_agency"] else ""
+        print(f"#{r['id']:<4} {r['triage']:5} {r['title']} | {r['company'] or '?'}, {r['location'] or '?'}{tag}\n      {r['url']}")
+
+
+def _run_scout(conn, store, args) -> None:
+    from swiss_job_engine.agents import scout
+
+    config = scout.load_config()
+    if not config:
+        print(f"no Scout settings at {scout.CONFIG_PATH}: copy system_example_data/scout_config.yaml there")
+    llm = _llm(conn, "scout")
+    if getattr(args, "from_file", None):
+        text = Path(args.from_file).read_text(encoding="utf-8")
+        found = scout.listings_from_email(llm, text, args.source or "email")
+        print(f"email file: {len(found)} listings, {scout.store_listings(conn, found, config)} new")
+    elif scout.gmail_available():
+        total, new = scout.scan_gmail(conn, llm, config)
+        print(f"Gmail: {total} listings in alert emails, {new} new")
+    else:
+        print("Gmail: not connected yet (see HOW_TO_USE.md). Skipped.")
+    for line in scout.scan_feeds(conn, store, config):
+        print(line)
+
+
+def scout_run(args: argparse.Namespace) -> int:
+    conn = _open_database()
+    _run_scout(conn, _store(), args)
+    print()
+    _print_listings(conn)
+    return 0
+
+
+def scout_list(_: argparse.Namespace) -> int:
+    _print_listings(_open_database())
+    return 0
+
+
+def scout_dismiss(args: argparse.Namespace) -> int:
+    conn = _open_database()
+    conn.executemany("UPDATE listings SET status='dismissed' WHERE id=?", [(i,) for i in args.ids])
+    conn.commit()
+    print(f"dismissed {len(args.ids)}")
+    return 0
+
+
+def _run_scorer(conn, store, job_ids: list[int] | None = None, limit: int | None = None):
+    from swiss_job_engine.agents.scorer import jobs_to_score, score_job
+
+    jobs = jobs_to_score(conn, job_ids)
+    if limit:
+        jobs = jobs[:limit]
+    if not jobs:
+        print("no new postings to score")
+        return []
+    llm, profile, outcomes = _llm(conn, "scorer"), _profile(), []
+    for job in jobs:
+        o = score_job(conn, store, llm, profile, job)
+        outcomes.append(o)
+        print(f"{o.verdict:8} {'' if o.score is None else o.score:>3}  job {o.job_id}  {o.title} | {o.company}\n         {o.why}")
+    _spent(llm)
+    return outcomes
+
+
+def score(args: argparse.Namespace) -> int:
+    _run_scorer(_open_database(), _store(), args.ids or None, args.limit)
+    return 0
+
+
+def _print_job(conn, job_id: int) -> int:
+    from swiss_job_engine.agents.scorer import _company_name
+
+    job = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+    if job is None:
+        print(f"no job {job_id}")
+        return 1
+    print(f"job {job_id}: {job['title']} | {_company_name(conn, job)} | {job['location'] or '?'} | {job['status']}\n{job['source_url'] or ''}")
+    for s in conn.execute("SELECT * FROM scores WHERE job_id=? ORDER BY id DESC LIMIT 1", (job_id,)):
+        print(f"\n{s['verdict']} (score {s['score']}), by {s['scorer']}\n{s['rationale']}")
+        for label, key in (("Knockouts", "knockouts"), ("Matched", "matched"), ("Missing", "missing")):
+            items = json.loads(s[key]) if s[key] else []
+            if items:
+                print(f"\n{label}:\n" + "\n".join(f"  - {i}" for i in items))
+    return 0
+
+
+def jobs(args: argparse.Namespace) -> int:
+    conn = _open_database()
+    if args.id:
+        return _print_job(conn, args.id)
+    from swiss_job_engine.agents.planning import _shortlist
+
+    rows = _shortlist(conn, 50)
+    if not rows:
+        print("shortlist is empty")
+    for r in rows:
+        print(f"job {r['id']:<4} {r['verdict']:8} {r['score']:>3}  {r['title']} | {r['company']}")
+    return 0
+
+
+def daily(args: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.market import due
+    from swiss_job_engine.agents.planning import follow_ups_due
+
+    conn, store = _open_database(), _store()
+    _run_scout(conn, store, args)
+    print()
+    outcomes = _run_scorer(conn, store)
+    kept = [o for o in outcomes if o.verdict != "skip"]
+    print(f"\n=== Today: {len(kept)} of {len(outcomes)} new postings worth your time ===")
+    for o in kept:
+        print(f"job {o.job_id}  {o.verdict} {o.score}  {o.title} | {o.company}")
+    print("\nNew alert listings (open the link; if it looks right, paste the posting into to_add):")
+    _print_listings(conn, include_maybe=False)
+    due_now = follow_ups_due(conn)
+    if due_now:
+        print("\nFollow-ups due:")
+        for r in due_now:
+            print(f"  {r['name']}, {r['company']} (due {r['follow_up_on']})")
+    if due(date.today()):
+        print("\nMarket analysis is due: run  market run")
+    return 0
+
+
+def tailor(args: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.tailor import run_tailor
+
+    conn = _open_database()
+    llm = _llm(conn, "tailor")
+    result = run_tailor(conn, _store(), llm, _profile(), args.job_id, args.language)
+    print(result.report)
+    print(f"\nFolder: {result.folder}")
+    print("PASSED: read it yourself, then send." if result.passed else f"NOT PASSED after {result.rounds} rounds: see the report above.")
+    _spent(llm)
+    return 0 if result.passed else 1
+
+
+def critic(args: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.tailor import run_critic_on_folder
+
+    conn = _open_database()
+    llm = _llm(conn, "critic")
+    print(run_critic_on_folder(conn, _store(), llm, _profile(), Path(args.folder)))
+    _spent(llm)
+    return 0
+
+
+def connector_brief(args: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.planning import run_connector
+
+    conn = _open_database()
+    llm = _llm(conn, "connector")
+    print(f"written: {run_connector(conn, _store(), llm, _profile(), args.company, args.job)}")
+    print("Nothing was sent. Read and edit the draft, send it yourself, then record it with: connector log")
+    _spent(llm)
+    return 0
+
+
+def connector_log(args: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.planning import log_outreach
+
+    conn = _open_database()
+    log_outreach(conn, name=args.name, company=args.company, kind=args.kind, summary=args.summary, title=args.title,
+                 direction=args.direction, follow_up_days=args.follow_up_days)
+    print(f"logged: {args.kind} {args.direction}, {args.name} at {args.company}")
+    return 0
+
+
+def connector_due(_: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.planning import follow_ups_due
+
+    rows = follow_ups_due(_open_database())
+    print("\n".join(f"{r['name']}, {r['company']} (due {r['follow_up_on']}): {r['summary']}" for r in rows) or "no follow-ups due")
+    return 0
+
+
+def applications_add(args: argparse.Namespace) -> int:
+    from swiss_job_engine.database import queries as db
+
+    conn = _open_database()
+    job = conn.execute("SELECT * FROM jobs WHERE id=?", (args.job_id,)).fetchone()
+    if job is None or not (job["company_id"] or job["agency_id"]):
+        print(f"job {args.job_id} not found, or it has no company")
+        return 1
+    key = f"job:{args.job_id}"
+    db.upsert_application(conn, key, job_id=args.job_id, company_id=job["company_id"] or job["agency_id"], title=job["title"], channel=args.channel,
+                          applied_at=args.date or date.today().isoformat(), status="applied", cv_version=args.folder, notes=args.notes)
+    db.set_job_status(conn, args.job_id, "applied")
+    conn.commit()
+    print(f"recorded application {key}")
+    return 0
+
+
+def applications_update(args: argparse.Namespace) -> int:
+    from swiss_job_engine.database import queries as db
+
+    conn = _open_database()
+    key = f"job:{args.job_id}"
+    if not conn.execute("SELECT 1 FROM applications WHERE app_key=?", (key,)).fetchone():
+        print(f"no application recorded for job {args.job_id}")
+        return 1
+    db.upsert_application(conn, key, status=args.status, outcome_at=date.today().isoformat(),
+                          **({"rejection_reason": args.reason} if args.reason else {}))
+    conn.commit()
+    print(f"{key}: {args.status}")
+    return 0
+
+
+def market_run(args: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.market import due, run_market
+
+    if not args.force and not due(date.today()):
+        print("the last analysis is recent: not due yet (use --force to run anyway)")
+        return 0
+    conn = _open_database()
+    llm = None if args.no_external else _llm(conn, "market")
+    print(f"written: {run_market(conn, _store(), _profile(), llm)}")
+    if llm:
+        _spent(llm)
+    return 0
+
+
+def curator_run(_: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.planning import run_curator
+
+    conn = _open_database()
+    llm = _llm(conn, "curator")
+    print(f"written: {run_curator(llm)}")
+    _spent(llm)
+    return 0
+
+
+def strategist_run(_: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.planning import run_strategist
+
+    conn = _open_database()
+    llm = _llm(conn, "strategist")
+    print(f"written: {run_strategist(conn, llm)}")
+    _spent(llm)
+    return 0
+
+
+def costs(_: argparse.Namespace) -> int:
+    from swiss_job_engine.agents.llm import spend_summary
+
+    rows = spend_summary(_open_database())
+    for r in rows:
+        print(f"{r['agent']:11} {r['model']:18} {r['calls']:>4} calls  ${r['usd']:.3f}")
+    print(f"total: ${sum(r['usd'] for r in rows):.3f}")
     return 0
 
 
@@ -156,9 +465,79 @@ def build_parser() -> argparse.ArgumentParser:
     database.add_parser("summary", help="row counts and postings by role family").set_defaults(fn=database_summary)
 
     postings = sub.add_parser("postings", help="job postings").add_subparsers(dest="action", required=True)
-    add = postings.add_parser("add", help="add posting text files or folders")
-    add.add_argument("paths", nargs="+")
+    add = postings.add_parser("add", help="add posting text files or folders (default: the to_add folder)")
+    add.add_argument("paths", nargs="*")
+    add.add_argument("--url", help="link to the posting")
+    add.add_argument("--listing", type=int, help="the alert listing this posting came from")
     add.set_defaults(fn=postings_add)
+
+    sub.add_parser("daily", help="Scout + Scorer + today's summary").set_defaults(fn=daily, from_file=None, source=None)
+    sc = sub.add_parser("scout", help="alerts and official feeds").add_subparsers(dest="action", required=True)
+    scr = sc.add_parser("run", help="read alerts and feeds")
+    scr.add_argument("--from-file", help="read one saved alert email instead of Gmail")
+    scr.add_argument("--source", help="board name, with --from-file")
+    scr.set_defaults(fn=scout_run)
+    sc.add_parser("list", help="listings waiting for you").set_defaults(fn=scout_list)
+    scd = sc.add_parser("dismiss", help="hide listings by number")
+    scd.add_argument("ids", nargs="+", type=int)
+    scd.set_defaults(fn=scout_dismiss)
+
+    sco = sub.add_parser("score", help="screen new postings")
+    sco.add_argument("--ids", nargs="*", type=int, help="score these jobs, even if already scored")
+    sco.add_argument("--limit", type=int, help="score at most this many")
+    sco.set_defaults(fn=score)
+    jo = sub.add_parser("jobs", help="the shortlist, or one job's verdict")
+    jo.add_argument("--id", type=int)
+    jo.set_defaults(fn=jobs)
+
+    ta = sub.add_parser("tailor", help="CV + cover letter for one job")
+    ta.add_argument("job_id", type=int)
+    ta.add_argument("--language", choices=["de", "en"], help="default: the language of the posting")
+    ta.set_defaults(fn=tailor)
+    cr = sub.add_parser("critic", help="re-check a tailored folder")
+    cr.add_argument("folder")
+    cr.set_defaults(fn=critic)
+
+    con = sub.add_parser("connector", help="briefings and the outreach log").add_subparsers(dest="action", required=True)
+    cob = con.add_parser("brief", help="company briefing + German draft (never sends)")
+    cob.add_argument("company")
+    cob.add_argument("--job", type=int)
+    cob.set_defaults(fn=connector_brief)
+    col = con.add_parser("log", help="record a message you sent or received")
+    col.add_argument("--name", required=True)
+    col.add_argument("--company", required=True)
+    col.add_argument("--kind", required=True, choices=["linkedin_note", "linkedin_message", "email", "call", "meeting", "referral"])
+    col.add_argument("--summary", required=True)
+    col.add_argument("--title")
+    col.add_argument("--direction", choices=["out", "in"], default="out")
+    col.add_argument("--follow-up-days", type=int, default=7)
+    col.set_defaults(fn=connector_log)
+    con.add_parser("due", help="follow-ups that are due").set_defaults(fn=connector_due)
+
+    ap = sub.add_parser("applications", help="the application log").add_subparsers(dest="action", required=True)
+    apa = ap.add_parser("add", help="record an application you sent")
+    apa.add_argument("job_id", type=int)
+    apa.add_argument("--channel", required=True, choices=["company_ats", "easy_apply", "agency_direct", "referral", "email", "other"])
+    apa.add_argument("--date", help="YYYY-MM-DD, default today")
+    apa.add_argument("--folder", help="the tailored documents used")
+    apa.add_argument("--notes")
+    apa.set_defaults(fn=applications_add)
+    apu = ap.add_parser("update", help="record an outcome")
+    apu.add_argument("job_id", type=int)
+    apu.add_argument("status", choices=["silent", "rejected", "screen", "assessment", "interview", "offer", "accepted", "withdrawn"])
+    apu.add_argument("--reason")
+    apu.set_defaults(fn=applications_update)
+
+    ma = sub.add_parser("market", help="market analysis").add_subparsers(dest="action", required=True)
+    mar = ma.add_parser("run", help="analyse stored postings")
+    mar.add_argument("--force", action="store_true", help="run even if not due")
+    mar.add_argument("--no-external", action="store_true", help="skip the web scan (free)")
+    mar.set_defaults(fn=market_run)
+    cu = sub.add_parser("curator", help="gap list to actions").add_subparsers(dest="action", required=True)
+    cu.add_parser("run").set_defaults(fn=curator_run)
+    st = sub.add_parser("strategist", help="weekly plan").add_subparsers(dest="action", required=True)
+    st.add_parser("run").set_defaults(fn=strategist_run)
+    sub.add_parser("costs", help="API spend per agent").set_defaults(fn=costs)
 
     pm = sub.add_parser("postmortem", help="September 2026 diagnosis").add_subparsers(dest="action", required=True)
     pm.add_parser("load", help="load post-mortem data into the database").set_defaults(fn=postmortem_load)
@@ -182,7 +561,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    return args.fn(args)
+    try:
+        return args.fn(args)
+    except Exception as exc:
+        import anthropic
+
+        from swiss_job_engine.agents.llm import LLMError
+
+        if isinstance(exc, anthropic.AuthenticationError):
+            print("The API key was rejected. Check ANTHROPIC_API_KEY.")
+        elif isinstance(exc, anthropic.APIConnectionError):
+            print("Could not reach the Anthropic API. Check your connection.")
+        elif isinstance(exc, (LLMError, FileNotFoundError, ValueError)):
+            print(f"Stopped: {exc}")
+        else:
+            raise
+        return 1
 
 
 if __name__ == "__main__":

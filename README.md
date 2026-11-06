@@ -8,8 +8,11 @@ I built it after 17 applications to Swiss data roles produced zero screening cal
 building a faster way to send applications, the first milestone was a diagnosis of why the
 existing ones failed. Everything after that is designed around what the diagnosis found.
 
-> Status: Milestones 0–1 complete (diagnosis, data layer). Agents are being built in the order
-> below. This README describes what exists today and marks what is planned.
+> **Using it day to day?** Start with [`HOW_TO_USE.md`](HOW_TO_USE.md) — how the files connect and
+> step-by-step recipes (on Windows, run every command as `.\job <command>`).
+
+> Status: all eight agents exist and have run on real postings. The Gmail connection needs the
+> user's own OAuth client and hasn't yet run live; the dashboard isn't built.
 
 ---
 
@@ -50,14 +53,14 @@ system's first job is to *stop* weak applications (the Scorer), not to produce m
 
 | Agent | Job | Status |
 |---|---|---|
-| **Scout** | Collects postings from job-alert emails, official career-page feeds and agency listings (no scraping). Deduplicates. | planned (M2) |
-| **Scorer** | Screens every posting against the profile like a strict Swiss recruiter; only `apply`/`stretch` reach the candidate. | planned (M2) — rubric exists |
-| **Tailor** | CV + cover letter per role, from the profile only; German or English. | planned (M3) |
-| **Critic** | Adversarial review of every Tailor output: every claim traced to the profile, ATS parse, Swiss conventions. Loops until pass. | planned (M3) — number traceability and ATS re-read already run on every CV build |
-| **Market analyst** | Skill/tool frequency by role family, changes since last run, German-requirement share. | planned (M4) |
-| **Curator** | Turns the market gap list into courses, certificates, meetups within the runway. | planned (M4) |
-| **Connector** | Company research and **drafted** outreach. Never sends. Logs what the candidate sent. | planned (M5) |
-| **Strategist** | Weekly plan from funnel metrics, by channel. | planned (M6) |
+| **Scout** | Collects postings from job-alert emails, official career-page feeds and agency listings (no scraping). Deduplicates. | built |
+| **Scorer** | Screens every posting against the profile like a strict Swiss recruiter; only `apply`/`stretch` reach the candidate. | built |
+| **Tailor** | CV + cover letter per role, from the profile only; German or English. | built |
+| **Critic** | Adversarial review of every Tailor output: every claim traced to the profile, ATS parse, Swiss conventions. Loops until pass. | built |
+| **Market analyst** | Skill/tool frequency by role family, changes since last run, German-requirement share. | built |
+| **Curator** | Turns the market gap list into courses, certificates, meetups within the runway. | built |
+| **Connector** | Company research and **drafted** outreach. Never sends. Logs what the candidate sent. | built |
+| **Strategist** | Weekly plan from funnel metrics, by channel. | built |
 
 ---
 
@@ -70,12 +73,12 @@ saying what it holds, what to do there, and what comes next.
 |---|---|---|---|
 | 0 | [`0_diagnosis_sept_2026/`](0_diagnosis_sept_2026/) | Why the first applications failed — read the report first | ✅ done |
 | 1 | [`1_my_profile/`](1_my_profile/) | **Start here.** Career facts with sources; the only facts agents may use | ✅ done |
-| 2 | [`2_job_postings_found/`](2_job_postings_found/) | Every posting collected (applied to or not), de-duplicated | ✅ store ready · Scout next |
-| 3 | [`3_tailored_cvs_and_letters/`](3_tailored_cvs_and_letters/) | CV + cover letter per role, checked before you see it | ✅ master CV · tailoring in Milestone 3 |
+| 2 | [`2_job_postings_found/`](2_job_postings_found/) | Every posting collected (applied to or not), de-duplicated | ✅ |
+| 3 | [`3_tailored_cvs_and_letters/`](3_tailored_cvs_and_letters/) | CV + cover letter per role, checked before you see it | ✅ |
 | 4 | [`4_application_tracker/`](4_application_tracker/) | The database: postings, scores, applications, contacts, costs | ✅ done |
-| 5 | [`5_networking/`](5_networking/) | Company briefings and outreach **drafts** — you send them yourself | Milestone 5 |
-| 6 | [`6_market_insights/`](6_market_insights/) | What the market asks for, and the skill gaps to close | Milestone 4 |
-| 7 | [`7_weekly_plan/`](7_weekly_plan/) | Weekly plan and funnel metrics; then the cycle repeats from step 2 | Milestone 6 |
+| 5 | [`5_networking/`](5_networking/) | Company briefings and outreach **drafts** — you send them yourself | ✅ |
+| 6 | [`6_market_insights/`](6_market_insights/) | What the market asks for, and the skill gaps to close | ✅ |
+| 7 | [`7_weekly_plan/`](7_weekly_plan/) | Weekly plan and funnel metrics; then the cycle repeats from step 2 | ✅ |
 
 The contents of steps 0–7 are private (only their READMEs are published). The `system_` folders
 are the machinery:
@@ -126,7 +129,15 @@ SWISS_JOB_ENGINE_WORKSPACE=/tmp/job-engine-demo uv run job-engine database summa
 |---|---|
 | `job-engine database setup` | Create or upgrade the database |
 | `job-engine database summary` | Row counts and postings by role family |
-| `job-engine postings add PATH…` | Add posting text files or folders |
+| `job-engine daily` | Scout, Scorer, and what deserves attention today |
+| `job-engine scout run\|list\|dismiss` | Alert emails (Gmail read-only) and official Greenhouse, Lever and SmartRecruiters feeds |
+| `job-engine postings add [PATH…]` | Add posting text files; default folder `2_job_postings_found/to_add/` |
+| `job-engine score` / `jobs` | Screen new postings / show the shortlist or one verdict |
+| `job-engine tailor JOB_ID` / `critic FOLDER` | CV + cover letter, reviewed in a loop / re-check after hand edits |
+| `job-engine connector brief\|log\|due` | Briefing + German draft (never sends) / outreach log |
+| `job-engine applications add\|update` | Application log and outcomes |
+| `job-engine market run` / `curator run` / `strategist run` | Gap list / learning plan / weekly plan |
+| `job-engine costs` | API spend per agent |
 | `job-engine postmortem load` | Load the September 2026 diagnosis into the database |
 | `job-engine postmortem tables` | Regenerate the post-mortem evidence tables |
 | `job-engine cv build CONTENT.yaml` | Check a CV content file against the profile (every number must trace to a cited source), render the PDF, and re-read it like an applicant-tracking system |
@@ -197,6 +208,12 @@ This repository is public; the candidate's data is not.
 
 - Near-duplicate search is a linear scan; fine to ~10k postings, then needs MinHash/LSH.
 - Role classification is title-based; titles like "Data & AI Specialist" are ambiguous.
+- Skill counts use a fixed vocabulary and regular expressions: transparent and free, but they miss
+  what the vocabulary doesn't list and can't tell "required" from "nice to have".
+- Cost tracking covers tokens, not web-search fees ($0.01 per search).
+- The disk cache makes reruns free, but an identical rerun also returns the identical answer.
+- Alert emails carry only title, company and link, so full postings from job boards are pasted by hand.
+  This is the price of not scraping.
 - If an agency re-post is added before the employer's own posting, the agency copy becomes the
   "original".
 - Running inside a OneDrive-synced folder causes file locks in `.venv` (see below).
@@ -207,11 +224,11 @@ This repository is public; the candidate's data is not.
 |---|---|---|
 | 0 | Diagnosis of past applications | ✅ |
 | 1 | Data layer: profile, database, job-posting store | ✅ |
-| 2 | Scout + Scorer, daily | next |
-| 3 | Tailor + Critic loop; Claude Code skills for interactive use | |
-| 4 | Market analyst + Curator | |
-| 5 | Connector | |
-| 6 | Strategist, dashboard, final write-up | |
+| 2 | Scout + Scorer, daily | ✅ (Gmail needs the user's OAuth setup) |
+| 3 | Tailor + Critic loop; Claude Code skills for interactive use | ✅ |
+| 4 | Market analyst + Curator | ✅ |
+| 5 | Connector | ✅ |
+| 6 | Strategist ✅; dashboard, final write-up | open |
 
 ---
 

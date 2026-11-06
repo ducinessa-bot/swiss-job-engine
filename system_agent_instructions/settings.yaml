@@ -1,0 +1,15 @@
+# Agent settings. Edit freely: no code change needed.
+models:
+  extraction: claude-haiku-5-5   # cheap: reading postings and alert emails
+  judgement: claude-opus-5-5     # scoring, critic, strategy
+  writing: claude-opus-5-5       # CVs, cover letters, outreach drafts
+effort:                          # low | medium | high
+  extraction: low
+  judgement: medium
+  writing: high
+market_interval_days: 14         # the Market analyst skips runs closer together than this (use --force)
+curator_runway_months: 3         # the Curator drops anything that finishes later than this
+tailor_max_loops: 3              # Tailor <-> Critic rounds before asking you to step in
+score_thresholds:                # scores below "stretch" become skip
+  apply: 65
+  stretch: 45

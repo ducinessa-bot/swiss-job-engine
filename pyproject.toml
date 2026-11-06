@@ -5,6 +5,9 @@ description = "A shared data layer plus thin, honest agents for running a job se
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "anthropic>=2.6.0",
+    "google-api-python-client>=2.201.0",
+    "google-auth-oauthlib>=1.5.0",
     "pdfplumber>=0.11",
     "pillow>=10.0",
     "pyyaml>=6.0",

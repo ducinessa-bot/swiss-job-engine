@@ -34,6 +34,9 @@ from reportlab.platypus import (
 
 from swiss_job_engine.documents.cv_content import CVContent
 
+_SECTION_TITLES = {"de": {"Profile": "Profil", "Skills": "Kenntnisse", "Languages": "Sprachen",
+                          "Professional Experience": "Berufserfahrung", "Education": "Ausbildung",
+                          "Certifications": "Zertifikate"}}
 ACCENT = colors.HexColor("#1F3A5F")
 MUTED = colors.HexColor("#555555")
 
@@ -136,6 +139,7 @@ def render_cv_pdf(content: CVContent, out_path: Path) -> Path:
     story += [header, Spacer(1, 2 * mm)]
 
     def section(title: str) -> list:
+        title = _SECTION_TITLES.get(content.language, {}).get(title, title)
         return [Paragraph(title.upper(), st["section"]),
                 HRFlowable(width="100%", thickness=0.6, color=ACCENT, spaceBefore=0, spaceAfter=3)]
 
