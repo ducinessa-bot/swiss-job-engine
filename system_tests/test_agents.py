@@ -329,3 +329,89 @@ def test_market_due_follows_the_interval(tmp_path):
     (tmp_path / "snapshots" / "2026-11-01.json").write_text("{}")
     assert market.due(date(2026, 11, 5), tmp_path) is False
     assert market.due(date(2026, 11, 15), tmp_path) is True
+
+
+def test_replace_in_changes_values_not_keys():
+    from swiss_job_engine.agents.tailor import replace_in
+
+    data = {"summary": {"text": "over 10 years of building the analysis and turning it"}, "building": ["building x"]}
+    out, hits = replace_in(data, "building", "making")
+    assert hits == 2 and "building" in out and out["building"] == ["making x"]
+
+
+def test_critic_edits_are_read_from_the_report(tmp_path):
+    from swiss_job_engine.agents.tailor import critic_edits
+
+    (tmp_path / "critic_report.md").write_text(
+        "# r\n\n## Required edits\n- change 'a' to 'b'\n- change 'c' to 'd'\n\n## Honest gaps\n- no SAP\n", encoding="utf-8")
+    assert critic_edits(tmp_path) == ["change 'a' to 'b'", "change 'c' to 'd'"]
+    assert critic_edits(tmp_path / "missing") == []
+
+
+def test_revise_folder_applies_exact_edits_and_reports_misses(conn, llm_cache, tmp_path):
+    import json as _json
+
+    import yaml as _yaml
+
+    from swiss_job_engine.agents.tailor import revise_folder
+
+    (tmp_path / "cv_content.yaml").write_text(_yaml.safe_dump({"footer": "References from former line managers available on request."}), encoding="utf-8")
+    (tmp_path / "cover_letter.yaml").write_text(_yaml.safe_dump({"subject": "Application"}), encoding="utf-8")
+    answer = {"edits": [{"file": "cv", "find": "References from former line managers", "replace": "References"},
+                        {"file": "letter", "find": "not there", "replace": "x"}], "not_done": ["no SAP in the profile"]}
+    llm = LLM(conn, "tailor", FakeClient(_json.dumps(answer)))
+    done, not_done = revise_folder(llm, {"identity": {}}, tmp_path, ["fix the references line"])
+    assert _yaml.safe_load((tmp_path / "cv_content.yaml").read_text(encoding="utf-8"))["footer"] == "References available on request."
+    assert len(done) == 1 and len(not_done) == 2
+
+
+def test_report_shows_grade_before_and_after_and_can_be_read_back():
+    from swiss_job_engine.agents.tailor import _report, report_grade
+
+    verdict = {"verdict": "fail", "grade": 7, "grade_reason": "Company: x. Recruiter: y. Job: z.", "skim_impression": "s",
+               "honesty_issues": [], "keyword_gaps": [], "convention_issues": [], "language_issues": [],
+               "required_edits": ["change a to b"], "honest_gaps": []}
+    report = _report("Analyst", "Acme", "en", 2, [], verdict, 4, "your master CV")
+    assert "**CV grade: your master CV 4/10 → now 7/10**" in report and "Recruiter: y." in report
+    assert report_grade(report) == 7
+    assert report_grade(_report("Analyst", "Acme", "en", 1, [], verdict)) == 7
+    assert report_grade("# old report without a grade") is None
+
+
+def test_team_size_is_not_repeated_when_the_scope_line_says_it():
+    from swiss_job_engine.documents.cv_content import _team_note_unless_said
+
+    role = {"direct_reports": {"count": 3, "levels": "analysts"}}
+    assert _team_note_unless_said(role, "en", {"scope": {"text": "Ran monthly reviews and led a team of 3 analysts."}}) is None
+    assert _team_note_unless_said(role, "de", {"scope": {"text": "Führte drei Analysten."}}) is None
+    assert _team_note_unless_said(role, "en", {"scope": {"text": "KPIs for 3 business units."}}) == "Team of 3 analysts"
+    assert _team_note_unless_said(role, "en", {}) == "Team of 3 analysts"
+
+
+def test_detailed_version_adds_extra_bullets_only():
+    from swiss_job_engine.agents.tailor import to_content
+
+    draft = {"headline": "h", "permit_statement": "p", "summary": {}, "skills": [], "languages": {}, "footer": "f",
+             "education_notes": [], "cover_letter": {},
+             "experience": [{"role": "r1", "title_descriptor": False, "show_team": True, "scope_text": "", "scope_sources": [],
+                             "bullets": [{"text": "a", "sources": []}], "extra_bullets": [{"text": "b", "sources": []}]}]}
+    assert [b["text"] for b in to_content(draft, "en", {})["experience"][0]["bullets"]] == ["a"]
+    assert [b["text"] for b in to_content(draft, "en", {}, detailed=True)["experience"][0]["bullets"]] == ["a", "b"]
+
+
+def test_revise_applies_cv_edits_to_both_versions_and_passes_the_instruction(conn, llm_cache, tmp_path):
+    import json as _json
+
+    import yaml as _yaml
+
+    from swiss_job_engine.agents.tailor import revise_folder
+
+    for name, bullets in (("cv_content.yaml", ["led 9 analysts"]), ("cv_content_detailed.yaml", ["led 9 analysts", "extra"])):
+        (tmp_path / name).write_text(_yaml.safe_dump({"bullets": bullets}), encoding="utf-8")
+    (tmp_path / "cover_letter.yaml").write_text(_yaml.safe_dump({"subject": "s"}), encoding="utf-8")
+    client = FakeClient(_json.dumps({"edits": [{"file": "cv", "find": "led 9", "replace": "coordinated 9"}], "not_done": []}))
+    done, _ = revise_folder(LLM(conn, "tailor", client), {"identity": {}}, tmp_path, ["change led to coordinated", "other"], "apply 1, not 2")
+    for name in ("cv_content.yaml", "cv_content_detailed.yaml"):
+        assert _yaml.safe_load((tmp_path / name).read_text(encoding="utf-8"))["bullets"][0] == "coordinated 9 analysts"
+    sent = client.calls[0]["messages"][0]["content"]
+    assert "1. change led to coordinated" in sent and "apply 1, not 2" in sent and len(done) == 1

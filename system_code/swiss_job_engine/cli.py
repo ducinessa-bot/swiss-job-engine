@@ -94,9 +94,13 @@ def postings_add(args: argparse.Namespace) -> int:
     from swiss_job_engine.agents.scout import TO_ADD_DIR, add_posting_text
 
     conn, store = _open_database(), _store()
-    default_folder = not args.paths
     files: list[Path] = []
     for p in map(Path, args.paths or [TO_ADD_DIR]):
+        if not p.exists() and (TO_ADD_DIR / p).exists():
+            p = TO_ADD_DIR / p  # a bare file name means the file in to_add
+        if not p.exists():
+            print(f"not found: {p} (looked here and in {TO_ADD_DIR})")
+            return 1
         files.extend(sorted(p.glob("*.txt")) if p.is_dir() else [p])
     if not files:
         print(f"nothing to add: paste each posting into its own .txt file in {TO_ADD_DIR}")
@@ -108,7 +112,7 @@ def postings_add(args: argparse.Namespace) -> int:
         print(f"{r.status:16} job {r.job_id}  {f.name}{extra}")
         if args.listing:
             conn.execute("UPDATE listings SET status='added', job_id=? WHERE id=?", (r.job_id, args.listing))
-        if default_folder:
+        if f.resolve().parent == TO_ADD_DIR.resolve():
             done = TO_ADD_DIR / "done"
             done.mkdir(exist_ok=True)
             shutil.move(str(f), done / f.name)
@@ -200,7 +204,9 @@ def _print_job(conn, job_id: int) -> int:
         return 1
     print(f"job {job_id}: {job['title']} | {_company_name(conn, job)} | {job['location'] or '?'} | {job['status']}\n{job['source_url'] or ''}")
     for s in conn.execute("SELECT * FROM scores WHERE job_id=? ORDER BY id DESC LIMIT 1", (job_id,)):
-        print(f"\n{s['verdict']} (score {s['score']}), by {s['scorer']}\n{s['rationale']}")
+        fit = f"{round(s['score'] / 10)}/10" if s["score"] is not None else "?"
+        print(f"\nFit for this job: {fit} ({s['verdict']})  —  how well your experience matches it; tailoring can't change this."
+              f"\n{s['rationale']}")
         for label, key in (("Knockouts", "knockouts"), ("Matched", "matched"), ("Missing", "missing")):
             items = json.loads(s[key]) if s[key] else []
             if items:
@@ -278,6 +284,59 @@ def critic(args: argparse.Namespace) -> int:
     print(run_critic_on_folder(conn, _store(), llm, _profile(), Path(args.folder)))
     _spent(llm)
     return 0
+
+
+def revise(args: argparse.Namespace) -> int:
+    """Apply the Critic's required edits and/or your own changes, then rebuild and re-check."""
+    from swiss_job_engine.agents.tailor import critic_edits, revise_folder, run_critic_on_folder
+
+    folder = Path(args.folder)
+    suggestions = critic_edits(folder) if args.critic_edits else []
+    instruction = "\n".join(args.change or []) or None
+    if not suggestions and not instruction:
+        print("nothing to change: the report has no required edits and no --change was given")
+        return 0
+    conn = _open_database()
+    llm = _llm(conn, "tailor")
+    done, not_done = revise_folder(llm, _profile(), folder, suggestions, instruction)
+    print("Changed:" if done else "Nothing was changed.")
+    print("\n".join(f"  - {d}" for d in done))
+    if not_done:
+        print("Not changed:\n" + "\n".join(f"  - {n}" for n in not_done))
+    if done:
+        print("\nRebuilding the PDFs and re-checking...\n")
+        print(run_critic_on_folder(conn, _store(), llm, _profile(), folder))
+    _spent(llm)
+    return 0
+
+
+def add_detailed(args: argparse.Namespace) -> int:
+    import yaml
+
+    from swiss_job_engine.agents.tailor import add_detailed_version, run_critic_on_folder
+
+    folder = Path(args.folder)
+    language = yaml.safe_load((folder / "application.yaml").read_text(encoding="utf-8"))["language"]
+    conn = _open_database()
+    llm = _llm(conn, "tailor")
+    print(f"written: {add_detailed_version(llm, _profile(), folder, language)}\n\nRebuilding and re-checking both CVs...\n")
+    print(run_critic_on_folder(conn, _store(), llm, _profile(), folder))
+    _spent(llm)
+    return 0
+
+
+def add_and_score(path: str) -> int:
+    """Add one posting file and score it. Returns the job number (used by the menu)."""
+    from swiss_job_engine.agents.scout import add_posting_text
+
+    conn = _open_database()
+    r = add_posting_text(conn, _store(), _llm(conn, "scout"), Path(path))
+    conn.commit()
+    job_id = r.duplicate_of or r.job_id
+    print(f"posting {r.status}: job {job_id}")
+    _run_scorer(conn, _store(), [job_id], None)
+    _print_job(conn, job_id)
+    return job_id
 
 
 def connector_brief(args: argparse.Namespace) -> int:
@@ -549,6 +608,16 @@ def build_parser() -> argparse.ArgumentParser:
     cr.add_argument("folder")
     cr.set_defaults(fn=critic)
 
+    rv = sub.add_parser("revise", help="apply the Critic's edits and/or your changes to a tailored folder, then re-check")
+    rv.add_argument("folder")
+    rv.add_argument("--critic-edits", action="store_true", help="apply the 'Required edits' from critic_report.md")
+    rv.add_argument("--change", action="append",
+                    help="in your own words: which Critic edits to apply and anything else to change (repeatable)")
+    rv.set_defaults(fn=revise)
+    dv = sub.add_parser("detailed", help="add a detailed CV to a folder tailored before detailed CVs existed")
+    dv.add_argument("folder")
+    dv.set_defaults(fn=add_detailed)
+
     con = sub.add_parser("connector", help="briefings and the outreach log").add_subparsers(dest="action", required=True)
     cob = con.add_parser("brief", help="company briefing + German draft (never sends)")
     cob.add_argument("company")
@@ -611,6 +680,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if argv is None and len(sys.argv) == 1 or argv == ["menu"]:  # `.\job` alone opens the menu
+        from swiss_job_engine.menu import main as menu
+
+        return menu()
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)

@@ -1,5 +1,50 @@
 # How to use and update the job engine yourself
 
+## Start here: the menu
+
+Open PowerShell in the `swiss-job-engine` folder and type:
+
+```
+.\job
+```
+
+A numbered menu appears. Type a number and press Enter; the menu asks you everything else.
+
+| # | What it does | Cost |
+|---|---|---|
+| 1 | **Tailor my CV + cover letter for a job.** Paste the posting (end with `END`), or pick a saved file, a job in the tracker, or a file from the old `2 - Agent\jobs` folder. It offers a quick fit check first (about $0.07). After the CV is written, it shows the Critic's requested changes and offers to apply them, then asks "anything else you want changed?" — type it in your own words. | about $0.50–2, each change about $0.20–0.50 (it asks first) |
+| 2 | Improve or re-check a CV you already tailored: same "apply the Critic's changes / tell it what to change" steps, or just re-check after you edited the files yourself | about $0.10–0.50 |
+| 3 | I applied / I heard back: updates the database **and** the Excel tracker | free |
+| 4 | Find jobs: read alerts (free), screen saved postings (about $0.07 each), show the shortlist | see menu |
+| 5 | Rebuild the four master CVs and the LinkedIn texts after editing them | free |
+| 6 | Outreach briefing + German draft message for one company (never sent) | about $0.30–1 |
+| 7 | Weekly plan, market analysis, follow-ups due, money spent so far | see menu |
+| 8 | Open a folder: tailored CVs, profile, Excel tracker, this guide | free |
+
+**Two CVs per job.** Every tailoring makes a standard CV (`<Name>_CV_EN.pdf`) and a detailed one
+(`<Name>_CV_EN_detailed.pdf`, more results per role). Both are checked and both fit 2 pages; you pick
+which to send. Changes you ask for are made in both.
+
+**Answering the Critic.** The menu lists its suggestions numbered. Answer in your own words:
+"apply all", "apply 1 and 3, not 2", "apply 2 but keep the word Lean", "apply all and shorten the summary".
+
+**Two different scores.** *Fit* (from the fit check, e.g. 6/10 stretch) = how well your experience
+matches the job; tailoring can't change it. *CV grade* = how well the documents present you for it.
+
+**The grade (0–10).** The Critic grades how likely the documents are to get you an interview for
+that job, judging the company, who reads it first (agency, in-house recruiter/ATS, hiring manager)
+and the job description, with one sentence on each. You always see it as *before → now*: your
+untailored master CV → the tailored one, and after every change, the grade before → after it.
+Scale: 0–3 wrong fit · 4–5 likely pass · 6–7 real chance with gaps · 8–9 strong · 10 nothing to improve.
+
+Anything that costs money tells you roughly how much and waits for `y`. Nothing is ever sent.
+`Ctrl+C` cancels the current step and takes you back to the menu.
+
+Everything below is reference: how the files fit together and how to change them by hand.
+You don't need it for day-to-day use.
+
+---
+
 A practical guide: how the files connect, and step-by-step recipes for the things you will want
 to change without help. (For the technical design, see `README.md`.)
 
@@ -217,13 +262,18 @@ it says **PASSED**, and **always read the documents yourself before sending.** T
 1. Open the link from the alert and copy the posting's text from your browser.
 2. Paste it into a new `.txt` file in `2_job_postings_found\to_add\`, one posting per file. No header
    is needed: the cheap model reads the title and employer.
-3. Add and screen it:
+3. Add and screen it. Type the command **exactly like this, with no file name**: it takes every
+   `.txt` file waiting in `to_add`.
    ```
    .\job postings add
    .\job score
    ```
+   To add just one of them, give its name: `.\job postings add JR26101319.txt` (the engine looks in
+   `to_add` for it).
 Files move to `to_add\done\`. Duplicates are detected. Add `--url <link>` to keep the link, or
-`--listing 7` to mark alert listing #7 as handled.
+`--listing 7` to mark alert listing #7 as handled. `score` costs about $0.07 per posting.
+If you already know you want to apply, skip `score` and go straight to recipe G
+(`.\job tailor --file 2_job_postings_found\to_add\<file>.txt`).
 
 ### I. See what is in the tracker
 ```

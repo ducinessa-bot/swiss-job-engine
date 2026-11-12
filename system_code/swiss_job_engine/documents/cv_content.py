@@ -80,6 +80,23 @@ def _team_note(role: dict, lang: str = "en") -> str | None:
     return None
 
 
+def _team_note_unless_said(role: dict, lang: str, block: dict) -> str | None:
+    """The team-size note, unless the scope line already states the team size
+    ('…led a team of 3 analysts. Team of 3 analysts.' must never happen)."""
+    note = _team_note(role, lang)
+    dr = role.get("direct_reports")
+    scope = (block.get("scope") or {}).get("text", "")
+    if note and isinstance(dr, dict):
+        words = "|".join([str(dr["count"]), *_NUMBER_WORDS.get(dr["count"], ())])
+        if re.search(rf"\b({words})\b[^.;]{{0,25}}(analyst|team|report|mitarbeit|person|people)", scope, re.I):
+            return None
+    return note
+
+
+_NUMBER_WORDS = {2: ("two", "zwei"), 3: ("three", "drei"), 4: ("four", "vier"), 5: ("five", "fünf"), 6: ("six", "sechs"),
+                 7: ("seven", "sieben"), 8: ("eight", "acht"), 9: ("nine", "neun"), 10: ("ten", "zehn")}
+
+
 def normalise_numbers(text: str, lang: str) -> str:
     """German/Portuguese number formats -> the dotted form used by the profile ('15.000' -> '15000', '0,95' -> '0.95')."""
     if lang in ("de", "pt"):
@@ -171,7 +188,7 @@ def load_cv_content(content_path: Path, profile: dict, evidence_dir: Path) -> CV
             dates=f"{month_year(role['start'])} – {month_year(role['end'])}",
             title=(f"{title} ({role['title_descriptor_allowed']})"
                    if block.get("title_descriptor") and role.get("title_descriptor_allowed") else title),
-            team_note=_team_note(role, lang) if block.get("show_team", True) else None,
+            team_note=_team_note_unless_said(role, lang, block) if block.get("show_team", True) else None,
             bullets=[Bullet(b["text"], b.get("sources", [])) for b in block.get("bullets", [])],
             scope=Bullet(block["scope"]["text"], block["scope"].get("sources", [])) if block.get("scope") else None,
         ))
