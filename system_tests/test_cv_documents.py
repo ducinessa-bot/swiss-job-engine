@@ -96,3 +96,28 @@ def test_rendered_pdf_parses_cleanly(tmp_path):
     assert a.garbage_tokens == 0
     assert [r.title for r in a.roles] == ["Data Analyst"]
     assert a.has_languages_section
+
+
+@pytest.mark.parametrize("content_file, expected", [
+    ("cv_content.yaml", "Alex_Muster_CV_EN.pdf"),
+    ("cv_content_detailed.yaml", "Alex_Muster_CV_EN_detailed.pdf"),
+    ("short.yaml", "Alex_Muster_CV_EN_short.pdf"),
+])
+def test_each_content_file_builds_its_own_pdf(content_file, expected):
+    from swiss_job_engine.cli import cv_pdf_name
+
+    assert cv_pdf_name(Path(content_file), "Alex Muster", "en") == expected
+
+
+def test_hide_keeps_private_details_off_the_cv(tmp_path):
+    content = _load(tmp_path, {**CONTENT, "hide": ["address", "phone", "date_of_birth", "photo"]})
+    assert content.address == "Zürich, Switzerland"
+    assert "+41 79 000 00 00" not in content.contact_items
+    assert "alex@example.com" in content.contact_items
+    assert not any(i.startswith("Born") for i in content.details_items)
+    assert content.photo_path is None
+
+
+def test_hide_rejects_unknown_items(tmp_path):
+    with pytest.raises(ValueError):
+        _load(tmp_path, {**CONTENT, "hide": ["salary"]})

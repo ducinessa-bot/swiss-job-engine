@@ -51,6 +51,29 @@ def test_alert_title_on_same_line_and_entities():
     assert item.company == "Beispiel & Partner AG"
 
 
+def test_xing_alert_is_read_without_the_model():
+    text = """Neue Jobs für Sie
+
+Data Analyst (m/w/d)
+https://www.xing.com/jobs/zuerich-data-analyst-123456?sc_o=mail&uid=PERSONAL-ID
+Beispiel Handel AG, Zürich
+"""
+    [item] = scout.parse_alert_text(text, "xing")
+    assert (item.title, item.company, item.location) == ("Data Analyst (m/w/d)", "Beispiel Handel AG", "Zürich")
+    assert "PERSONAL-ID" not in item.url
+
+
+def test_tailor_uses_the_master_cv_in_the_job_language(tmp_path):
+    from swiss_job_engine.agents.tailor import master_content_path
+    (tmp_path / "master_cv_en").mkdir()
+    (tmp_path / "master_cv_en" / "cv_content.yaml").write_text("language: en", encoding="utf-8")
+    assert master_content_path("de", tmp_path).parent.name == "master_cv_en"  # no German master yet
+    (tmp_path / "master_cv_de").mkdir()
+    (tmp_path / "master_cv_de" / "cv_content.yaml").write_text("language: de", encoding="utf-8")
+    assert master_content_path("de", tmp_path).parent.name == "master_cv_de"
+    assert master_content_path("en", tmp_path).parent.name == "master_cv_en"
+
+
 def test_personal_id_is_not_stored():
     for text in (ALERT_PLAIN, ALERT_INLINE):
         assert "PERSONAL-ID" not in scout.parse_alert_text(text)[0].url

@@ -28,6 +28,12 @@ from swiss_job_engine.parsing.cv_parser import load_cv_pdf
 from swiss_job_engine.paths import EVIDENCE_DIR, TAILORED_DOCUMENTS_DIR
 
 MASTER_CONTENT = TAILORED_DOCUMENTS_DIR / "master_cv_en" / "cv_content.yaml"
+
+
+def master_content_path(language: str, base: Path = TAILORED_DOCUMENTS_DIR) -> Path:
+    """Baseline wording for the Tailor: master_cv_<lang>/cv_content.yaml when it exists, else the English one."""
+    own = base / f"master_cv_{language}" / "cv_content.yaml"
+    return own if own.exists() else base / "master_cv_en" / "cv_content.yaml"
 ITEM = obj(text=STR, sources=arr(STR))
 TAILOR_SCHEMA = obj(
     headline=STR, permit_statement=STR, summary=ITEM, skills=arr(obj(label=STR, items=STR)), languages=ITEM,
@@ -143,7 +149,7 @@ def run_tailor(conn: sqlite3.Connection, store: PostingStore, llm: LLM, profile:
     language = language or (job["posting_language"] if job["posting_language"] in ("de", "en") else "en")
     company = _company_name(conn, job)
     folder = TAILORED_DOCUMENTS_DIR / f"{db.utcnow()[:10]}_{_slug(company)}_{_slug(job['title'])}"
-    master_text = MASTER_CONTENT.read_text(encoding="utf-8")
+    master_text = master_content_path(language).read_text(encoding="utf-8")
     master = yaml.safe_load(master_text)
     score = conn.execute("SELECT missing, matched FROM scores WHERE job_id=? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
     posting = f"<posting>\nTitle: {job['title']}\nCompany: {company}\n\n{record['text']}\n</posting>"

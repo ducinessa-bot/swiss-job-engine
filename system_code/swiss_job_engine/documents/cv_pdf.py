@@ -15,7 +15,7 @@ import io
 from pathlib import Path
 
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_RIGHT
+from reportlab.lib.enums import TA_JUSTIFY, TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
@@ -69,13 +69,14 @@ def _styles(regular: str, bold: str, italic: str) -> dict[str, ParagraphStyle]:
         "contact": ParagraphStyle("contact", parent=base, fontSize=9.2, leading=12),
         "section": ParagraphStyle("section", parent=base, fontName=bold, fontSize=10.5, leading=13, textColor=ACCENT,
                                   spaceBefore=7, spaceAfter=1),
-        "body": base,
+        # Running text is justified; header, employer/date rows and titles stay left-aligned.
+        "body": ParagraphStyle("body", parent=base, alignment=TA_JUSTIFY),
         "employer": ParagraphStyle("employer", parent=base, fontName=bold),
         "dates": ParagraphStyle("dates", parent=base, alignment=TA_RIGHT),
         "title": ParagraphStyle("title", parent=base, fontName=italic, spaceAfter=1),
-        "scope": ParagraphStyle("scope", parent=base, textColor=MUTED, spaceAfter=1.5),
+        "scope": ParagraphStyle("scope", parent=base, textColor=MUTED, spaceAfter=1.5, alignment=TA_JUSTIFY),
         "bullet": ParagraphStyle("bullet", parent=base, leftIndent=10, bulletIndent=1, bulletFontName=regular,
-                                 spaceAfter=1.2),
+                                 spaceAfter=1.2, alignment=TA_JUSTIFY),
         "footer": ParagraphStyle("footer", parent=base, fontName=italic, fontSize=8.8, textColor=MUTED, spaceBefore=6),
     }
 

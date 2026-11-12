@@ -8,6 +8,7 @@
     job-engine score                     screen every new posting
     job-engine jobs [--id N]             the shortlist, or one job's full verdict
     job-engine tailor JOB_ID             CV + cover letter, reviewed by the Critic until they pass
+    job-engine tailor --file POSTING.txt same, straight from a posting file (no Scout, no Scorer)
     job-engine critic FOLDER             re-check a tailored folder after editing it by hand
     job-engine connector brief|log|due   company briefing + German draft; log what you sent
     job-engine applications add|update   record applications and their outcomes
@@ -249,8 +250,19 @@ def tailor(args: argparse.Namespace) -> int:
     from swiss_job_engine.agents.tailor import run_tailor
 
     conn = _open_database()
+    job_id = args.job_id
+    if args.file:  # one posting file (e.g. from the old "2 - Agent\jobs" folder): add it, skip the Scorer
+        from swiss_job_engine.agents.scout import add_posting_text
+
+        r = add_posting_text(conn, _store(), _llm(conn, "scout"), Path(args.file))
+        conn.commit()
+        job_id = r.duplicate_of or r.job_id
+        print(f"posting {r.status}: job {job_id}")
+    if job_id is None:
+        print("give a job number (from: jobs) or --file <posting.txt>")
+        return 2
     llm = _llm(conn, "tailor")
-    result = run_tailor(conn, _store(), llm, _profile(), args.job_id, args.language)
+    result = run_tailor(conn, _store(), llm, _profile(), job_id, args.language)
     print(result.report)
     print(f"\nFolder: {result.folder}")
     print("PASSED: read it yourself, then send." if result.passed else f"NOT PASSED after {result.rounds} rounds: see the report above.")
@@ -297,6 +309,26 @@ def connector_due(_: argparse.Namespace) -> int:
     return 0
 
 
+EXCEL_TRACKER = DATABASE_PATH.parent / "application_tracker.xlsx"
+
+
+def _excel(action, **kwargs) -> None:
+    """Mirror the change in the Excel tracker, if there is one. Never fails the command."""
+    if not EXCEL_TRACKER.exists():
+        return
+    try:
+        row = action(EXCEL_TRACKER, **kwargs)
+    except PermissionError:
+        print(f"Excel tracker not updated: close {EXCEL_TRACKER.name} in Excel and update that row by hand")
+        return
+    print(f"Excel tracker: row {row}" if row else "Excel tracker: no row with this company and role title — update it by hand")
+
+
+def _job_for_excel(conn, job) -> dict:
+    org = conn.execute("SELECT name FROM companies WHERE id=?", (job["company_id"] or job["agency_id"],)).fetchone()
+    return {"company": org["name"] if org else "?", "title": job["title"]}
+
+
 def applications_add(args: argparse.Namespace) -> int:
     from swiss_job_engine.database import queries as db
 
@@ -311,6 +343,12 @@ def applications_add(args: argparse.Namespace) -> int:
     db.set_job_status(conn, args.job_id, "applied")
     conn.commit()
     print(f"recorded application {key}")
+    from swiss_job_engine.database import excel_tracker
+
+    _excel(excel_tracker.add_application, **_job_for_excel(conn, job),
+           market=f"CH - {job['location']}" if job["location"] else None, channel=args.channel,
+           applied=date.fromisoformat(args.date) if args.date else date.today(), cv_version=args.folder,
+           link=job["source_url"], note=args.notes)
     return 0
 
 
@@ -326,6 +364,11 @@ def applications_update(args: argparse.Namespace) -> int:
                           **({"rejection_reason": args.reason} if args.reason else {}))
     conn.commit()
     print(f"{key}: {args.status}")
+    job = conn.execute("SELECT * FROM jobs WHERE id=?", (args.job_id,)).fetchone()
+    if job:
+        from swiss_job_engine.database import excel_tracker
+
+        _excel(excel_tracker.update_status, **_job_for_excel(conn, job), status=args.status, when=date.today(), reason=args.reason)
     return 0
 
 
@@ -389,6 +432,13 @@ def postmortem_tables(_: argparse.Namespace) -> int:
     return 0
 
 
+def cv_pdf_name(content_file: Path, name: str, language: str) -> str:
+    """Each content file gets its own PDF: cv_content_detailed.yaml -> <Name>_CV_EN_detailed.pdf."""
+    variant = content_file.stem.removeprefix("cv_content").strip("_")
+    suffix = f"_{variant}" if variant else ""
+    return f"{name.replace(' ', '_')}_CV_{language.upper()}{suffix}.pdf"
+
+
 def cv_build(args: argparse.Namespace) -> int:
     import yaml
 
@@ -408,7 +458,7 @@ def cv_build(args: argparse.Namespace) -> int:
         print("not rendered — fix the content or the profile (or use --force to preview)")
         return 1
 
-    out = content_path.parent / f"{content.name.replace(' ', '_')}_CV_{content.language.upper()}.pdf"
+    out = content_path.parent / cv_pdf_name(content_path, content.name, content.language)
     render_cv_pdf(content, out)
     doc = load_cv_pdf(out)
     a = doc.analysis
@@ -491,7 +541,8 @@ def build_parser() -> argparse.ArgumentParser:
     jo.set_defaults(fn=jobs)
 
     ta = sub.add_parser("tailor", help="CV + cover letter for one job")
-    ta.add_argument("job_id", type=int)
+    ta.add_argument("job_id", type=int, nargs="?")
+    ta.add_argument("--file", help="a posting .txt (pasted text or the old agent's COMPANY:/ROLE_TITLE: format); added, then tailored")
     ta.add_argument("--language", choices=["de", "en"], help="default: the language of the posting")
     ta.set_defaults(fn=tailor)
     cr = sub.add_parser("critic", help="re-check a tailored folder")

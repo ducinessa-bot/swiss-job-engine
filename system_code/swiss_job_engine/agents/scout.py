@@ -31,7 +31,7 @@ from swiss_job_engine.paths import DATABASE_PATH, JOB_POSTINGS_DIR
 
 CONFIG_PATH = JOB_POSTINGS_DIR / "scout_config.yaml"
 TO_ADD_DIR = JOB_POSTINGS_DIR / "to_add"
-DEFAULT_GMAIL_QUERY = "from:(jobmail@jobs.ch OR info@jobs.ch OR recommender@my.jobscout24.ch OR jobup.ch OR ostjob.ch OR jobalerts-noreply@linkedin.com OR indeed.com) newer_than:3d"
+DEFAULT_GMAIL_QUERY = "from:(jobmail@jobs.ch OR info@jobs.ch OR jobs@mail.xing.com OR jobup.ch OR ostjob.ch OR jobalerts-noreply@linkedin.com OR indeed.com) newer_than:3d"
 EXCLUDED_FAMILIES = {"data_scientist", "ml_engineer", "data_engineer", "ops_coordinator"}
 _TOO_SENIOR = re.compile(r"\b(principal|head of|director|chief|vp|vice president|leiter(?:in)? )\b", re.I)
 _TOO_JUNIOR = re.compile(r"\b(junior|graduate|trainee|intern|internship|praktik\w*|working student|werkstudent\w*|lehrling|lernende\w*)\b", re.I)
@@ -39,7 +39,7 @@ _RELEVANT = re.compile(r"data|daten|analy|insight|\bbi\b|business intelligence|r
 _ANALYST_TITLE = re.compile(r"analyst|analytiker|analytics|analyse", re.I)
 _JOB_URL = re.compile(
     r"https?://[^\s<>\"]*(?:jobs\.ch/[^\s<>\"]*vacancies/detail|jobup\.ch/[^\s<>\"]*detail|jobscout24\.ch/[^\s<>\"]*(?:job|detail)"
-    r"|ostjob\.ch/[^\s<>\"]*job|linkedin\.com/(?:comm/)?jobs/view|indeed\.[a-z.]+/[^\s<>\"]*(?:viewjob|rc/clk|pagead/clk))[^\s<>\"]*", re.I)
+    r"|ostjob\.ch/[^\s<>\"]*job|xing\.com/jobs/|linkedin\.com/(?:comm/)?jobs/view|indeed\.[a-z.]+/[^\s<>\"]*(?:viewjob|rc/clk|pagead/clk))[^\s<>\"]*", re.I)
 
 
 @dataclass

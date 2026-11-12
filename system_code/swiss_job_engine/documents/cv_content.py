@@ -88,14 +88,25 @@ def normalise_numbers(text: str, lang: str) -> str:
     return text
 
 
-def _employer_line(role: dict, all_roles: list[dict]) -> str:
+_COUNTRIES = {"de": {"Brazil": "Brasilien", "UK": "Grossbritannien"}}
+
+
+def _localised(role: dict, key: str, lang: str):
+    """`industry_de` / `title_de` etc. when the profile has one for this language, else the default."""
+    return role.get(f"{key}_{lang}") or role.get(key)
+
+
+def _employer_line(role: dict, all_roles: list[dict], lang: str = "en") -> str:
     """'Employer — unit/industry, location', filling gaps from other roles at the same employer."""
-    same = [r for r in all_roles if r["employer"] == role["employer"]]
-    pick = lambda key: role.get(key) or next((r[key] for r in same if r.get(key)), None)  # noqa: E731
+    same = [role] + [r for r in all_roles if r["employer"] == role["employer"]]
+    pick = lambda key: next((v for r in same if (v := _localised(r, key, lang))), None)  # noqa: E731
     descriptor = pick("unit") or pick("industry")
     if descriptor:
         descriptor = descriptor[0].upper() + descriptor[1:]
     location = pick("location")
+    if location:
+        for en, local in _COUNTRIES.get(lang, {}).items():
+            location = re.sub(rf"\b{en}$", local, location)
     tail = ", ".join(x for x in (descriptor, location) if x)
     return f"{role['employer']} — {tail}" if tail else role["employer"]
 
@@ -108,6 +119,24 @@ _MONTHS = "January February March April May June July August September October N
 _MONTHS_DE = "Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split()
 
 
+HIDEABLE = {"address", "phone", "email", "date_of_birth", "photo"}
+
+
+def _hidden(c: dict) -> set[str]:
+    """`hide: [address, phone, date_of_birth, photo]` in a content file — for senders you don't trust yet."""
+    hidden = set(c.get("hide") or [])
+    unknown = hidden - HIDEABLE
+    if unknown:
+        raise ValueError(f"hide: unknown item(s) {sorted(unknown)}; allowed: {sorted(HIDEABLE)}")
+    return hidden
+
+
+def _city_only(address: str, lang: str = "en") -> str:
+    """'Street 1, 8057 Zürich' -> 'Zürich, Switzerland' (or 'Zürich, Schweiz')."""
+    m = re.search(r"\b\d{4}\s+([^,]+)$", address)
+    return f"{m.group(1).strip()}, {'Schweiz' if lang == 'de' else 'Switzerland'}" if m else ""
+
+
 def _details_items(c: dict, profile: dict) -> list[str]:
     """Permit wording from the content file; nationality, birth date, availability from the profile."""
     ident = profile["identity"]
@@ -116,7 +145,7 @@ def _details_items(c: dict, profile: dict) -> list[str]:
     nationality = {"Brazilian": "Brasilien"} if de else {}
     items = [c["permit_statement"], ("Nationalität: " if de else "Nationality: ")
              + ", ".join(nationality.get(n, n) for n in ident["nationality"]["value"])]
-    if ident["date_of_birth"].get("show_on_cv", True):
+    if ident["date_of_birth"].get("show_on_cv", True) and "date_of_birth" not in _hidden(c):
         dob = str(ident["date_of_birth"]["value"])  # YYYY-MM-DD
         items.append(f"{'Geboren' if de else 'Born'} {dob[8:10]}.{dob[5:7]}.{dob[0:4]}")
     start = str(profile.get("targets", {}).get("availability", {}).get("earliest_start", ""))
@@ -131,16 +160,18 @@ def load_cv_content(content_path: Path, profile: dict, evidence_dir: Path) -> CV
     ident = profile["identity"]
     roles_by_id = {r["id"]: r for r in profile["experience"]}
 
+    lang = c.get("language", "en")
     roles: list[RoleBlock] = []
     for block in c["experience"]:
         role = roles_by_id[block["role"]]  # KeyError = content cites a role the profile lacks
+        title = _localised(role, "title", lang)
         roles.append(RoleBlock(
             role_id=role["id"],
-            employer_line=_employer_line(role, profile["experience"]),
+            employer_line=_employer_line(role, profile["experience"], lang),
             dates=f"{month_year(role['start'])} – {month_year(role['end'])}",
-            title=(f"{role['title']} ({role['title_descriptor_allowed']})"
-                   if block.get("title_descriptor") and role.get("title_descriptor_allowed") else role["title"]),
-            team_note=_team_note(role, c.get("language", "en")) if block.get("show_team", True) else None,
+            title=(f"{title} ({role['title_descriptor_allowed']})"
+                   if block.get("title_descriptor") and role.get("title_descriptor_allowed") else title),
+            team_note=_team_note(role, lang) if block.get("show_team", True) else None,
             bullets=[Bullet(b["text"], b.get("sources", [])) for b in block.get("bullets", [])],
             scope=Bullet(block["scope"]["text"], block["scope"].get("sources", [])) if block.get("scope") else None,
         ))
@@ -166,19 +197,22 @@ def load_cv_content(content_path: Path, profile: dict, evidence_dir: Path) -> CV
         issuer = cert.get("issuer", "").split(",")[0]
         certifications.append(f"{cert['name']} — {issuer}, {year}")
 
+    hidden = _hidden(c)
     photo = None
-    if c.get("photo"):
+    if c.get("photo") and "photo" not in hidden:
         photo = evidence_dir / c["photo"]["file"]
     links = ident.get("links", {})
+    address = ident["address"]["value"]
+    contact = [ident[k]["value"] for k in ("phone", "email") if k not in hidden]
     return CVContent(
         language=c.get("language", "en"),
         name=ident["display_name"]["value"],
         headline=c["headline"],
-        address=ident["address"]["value"],
-        contact_items=[ident["phone"]["value"], ident["email"]["value"], *[links[k] for k in ("linkedin", "github") if links.get(k)]],
+        address=_city_only(address, lang) if "address" in hidden else address,
+        contact_items=[*contact, *[links[k] for k in ("linkedin", "github") if links.get(k)]],
         details_items=_details_items(c, profile),
         photo_path=photo,
-        photo_crop=tuple(c["photo"]["crop"]) if c.get("photo", {}).get("crop") else None,
+        photo_crop=tuple(c["photo"]["crop"]) if photo and c["photo"].get("crop") else None,
         summary=Bullet(c["summary"]["text"], c["summary"].get("sources", [])),
         languages_line=Bullet(c["languages"]["text"], c["languages"].get("sources", [])),
         skill_groups=[(g["label"], g["items"]) for g in c["skills"]],
