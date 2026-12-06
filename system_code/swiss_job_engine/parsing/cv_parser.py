@@ -33,7 +33,7 @@ _INLINE_ROLE = re.compile(
 )
 # "Employer, Country -- Industry      MM/YYYY – MM/YYYY" followed by a title line.
 _EMPLOYER_LINE = re.compile(
-    rf"^(?P<company>[^|]+?)\s+(?:--|—)\s+(?P<industry>.+?)\s+(?P<period>{_DATE_RANGE.pattern})\s*$"
+    rf"^(?P<company>[^|]+?)\s+(?:--|—|–)\s+(?P<industry>.+?)\s+(?P<period>{_DATE_RANGE.pattern})\s*$"
 )
 
 _PERMIT = re.compile(

@@ -12,6 +12,7 @@ earlier CVs):
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 from reportlab.lib import colors
@@ -22,11 +23,14 @@ from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
+    BaseDocTemplate,
+    Frame,
     HRFlowable,
     Image,
     KeepTogether,
+    PageTemplate,
     Paragraph,
-    SimpleDocTemplate,
+
     Spacer,
     Table,
     TableStyle,
@@ -61,24 +65,35 @@ def _register_fonts() -> tuple[str, str, str]:
     raise RuntimeError("No embeddable TrueType font found (need Calibri, Carlito or DejaVu Sans).")
 
 
-def _styles(regular: str, bold: str, italic: str) -> dict[str, ParagraphStyle]:
-    base = ParagraphStyle("base", fontName=regular, fontSize=9.6, leading=12.2, textColor=colors.black)
+BULLET_INDENT = 10  # wrapped lines of a bullet start exactly under the first line's text
+
+
+def _styles(regular: str, bold: str, italic: str, scale: float = 1.0) -> dict[str, ParagraphStyle]:
+    """Text styles; `scale` grows or shrinks every size and gap together (see render_cv_pdf)."""
+    s = scale
+    base = ParagraphStyle("base", fontName=regular, fontSize=9.6 * s, leading=12.4 * s, textColor=colors.black)
     return {
-        "name": ParagraphStyle("name", parent=base, fontName=bold, fontSize=22, leading=26, textColor=ACCENT),
-        "headline": ParagraphStyle("headline", parent=base, fontName=bold, fontSize=11.5, leading=15, textColor=MUTED),
-        "contact": ParagraphStyle("contact", parent=base, fontSize=9.2, leading=12),
-        "section": ParagraphStyle("section", parent=base, fontName=bold, fontSize=10.5, leading=13, textColor=ACCENT,
-                                  spaceBefore=7, spaceAfter=1),
+        "name": ParagraphStyle("name", parent=base, fontName=bold, fontSize=22 * s, leading=26 * s, textColor=ACCENT),
+        "headline": ParagraphStyle("headline", parent=base, fontName=bold, fontSize=11.5 * s, leading=15 * s, textColor=MUTED),
+        "contact": ParagraphStyle("contact", parent=base, fontSize=9.2 * s, leading=12 * s),
+        "section": ParagraphStyle("section", parent=base, fontName=bold, fontSize=10.5 * s, leading=13 * s, textColor=ACCENT,
+                                  spaceBefore=10 * s, spaceAfter=1),
         # Running text is justified; header, employer/date rows and titles stay left-aligned.
         "body": ParagraphStyle("body", parent=base, alignment=TA_JUSTIFY),
         "employer": ParagraphStyle("employer", parent=base, fontName=bold),
         "dates": ParagraphStyle("dates", parent=base, alignment=TA_RIGHT),
         "title": ParagraphStyle("title", parent=base, fontName=italic, spaceAfter=1),
-        "scope": ParagraphStyle("scope", parent=base, textColor=MUTED, spaceAfter=1.5, alignment=TA_JUSTIFY),
-        "bullet": ParagraphStyle("bullet", parent=base, leftIndent=10, bulletIndent=1, bulletFontName=regular,
-                                 spaceAfter=1.2, alignment=TA_JUSTIFY),
-        "footer": ParagraphStyle("footer", parent=base, fontName=italic, fontSize=8.8, textColor=MUTED, spaceBefore=6),
+        "scope": ParagraphStyle("scope", parent=base, textColor=MUTED, spaceAfter=1.5 * s, alignment=TA_JUSTIFY),
+        # Hanging indent: the bullet sits in the margin strip, every line of text starts at BULLET_INDENT.
+        "bullet": ParagraphStyle("bullet", parent=base, leftIndent=BULLET_INDENT * s, firstLineIndent=0, bulletIndent=1,
+                                 bulletFontName=regular, spaceAfter=1.5 * s, alignment=TA_JUSTIFY),
+        "footer": ParagraphStyle("footer", parent=base, fontName=italic, fontSize=8.8 * s, textColor=MUTED, spaceBefore=8 * s),
     }
+
+
+def _bullet(text: str, style: ParagraphStyle) -> Paragraph:
+    """A bullet whose wrapped lines align with its first line (the '•' hangs to the left of the text)."""
+    return Paragraph(f'<bullet indent="1">•</bullet>{text}', style)
 
 
 def _esc(text: str) -> str:
@@ -110,21 +125,52 @@ def _photo(path: Path, crop: tuple[int, int, int, int] | None, width_mm: float =
     return Image(buf, width=w, height=w * img.height / img.width)
 
 
-def render_cv_pdf(content: CVContent, out_path: Path) -> Path:
+SCALES = (1.14, 1.1, 1.06, 1.03, 1.0, 0.97, 0.94, 0.91)  # largest first
+MAX_PAGES = 2
+
+
+def render_cv_pdf(content: CVContent, out_path: Path, max_pages: int = MAX_PAGES) -> Path:
+    """Render at the largest text size that still fits `max_pages` (so page 2 isn't half empty and the
+    text isn't smaller than it needs to be). If nothing fits, the smallest size is used and the page
+    check reports it."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    for scale in SCALES:
+        pdf, pages = _render(content, scale)
+        if pages <= max_pages:
+            break
+    out_path.write_bytes(pdf)
+    try:  # editable Word copy next to the PDF, for the candidate's own last touches
+        from swiss_job_engine.documents.cv_docx import render_cv_docx
+
+        render_cv_docx(content, out_path.with_suffix(".docx"))
+    except Exception as exc:  # noqa: BLE001 - the PDF is the deliverable; a Word problem must not block it
+        print(f"warning: Word copy not written ({exc})")
+    return out_path
+
+
+def _is_phone(item: str) -> bool:
+    return bool(re.fullmatch(r"\+?[\d\s()/-]{7,}", item.strip()))
+
+
+def _render(content: CVContent, scale: float) -> tuple[bytes, int]:
     regular, bold, italic = _register_fonts()
-    st = _styles(regular, bold, italic)
+    st = _styles(regular, bold, italic, scale)
     page_w, _ = A4
     margin = 16 * mm
+    # Frame padding is 0 (see the template below), so tables, text and photo share both edges.
     usable = page_w - 2 * margin
     story: list = []
 
     # --- header: text left, photo right ------------------------------------------------------
     sep = "  |  "
+    phone = [i for i in content.contact_items if _is_phone(i)]
+    others = [i for i in content.contact_items if not _is_phone(i)]
+    address_line = sep.join(x for x in [content.address, *phone] if x)  # phone next to the address
     header_text = [
         Paragraph(_esc(content.name), st["name"]),
         Paragraph(_esc(content.headline), st["headline"]),
-        Paragraph(_esc(content.address), st["contact"]),
-        Paragraph(sep.join(_linkify(i) for i in content.contact_items), st["contact"]),
+        Paragraph(_esc(address_line), st["contact"]),
+        Paragraph(sep.join(_linkify(i) for i in others), st["contact"]),
         # Permit on its own line (most important fact for a Swiss screener), the rest below it.
         Paragraph(f"<b>{_esc(content.details_items[0])}</b>", st["contact"]),
         Paragraph(_esc(sep.join(content.details_items[1:])), st["contact"]),
@@ -152,10 +198,20 @@ def render_cv_pdf(content: CVContent, out_path: Path) -> Path:
     story += section("Languages") + [Paragraph(_esc(content.languages_line.text), st["body"])]
 
     # --- experience --------------------------------------------------------------------------
+    # Date column just wide enough for the widest date range, so employer lines get the rest.
+    all_dates = [r.dates for r in content.roles] + [e["dates"] for e in content.education]
+    date_w = max(pdfmetrics.stringWidth(d, regular, st["dates"].fontSize) for d in all_dates) + 6 if all_dates else usable * 0.2
     story += section("Professional Experience")
+    previous_employer = None
     for r in content.roles:
+        # Visible break between roles: a clear gap at a new company, a smaller one between roles
+        # at the same company.
+        if previous_employer is not None:
+            same = r.employer_line.split(" – ")[0] == previous_employer
+            story.append(Spacer(1, (4 if same else 9) * scale))
+        previous_employer = r.employer_line.split(" – ")[0]
         row = Table([[Paragraph(_esc(r.employer_line), st["employer"]), Paragraph(r.dates, st["dates"])]],
-                    colWidths=[usable * 0.78, usable * 0.22])
+                    colWidths=[usable - date_w, date_w])
         row.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                                  ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
                                  ("VALIGN", (0, 0), (-1, -1), "BOTTOM")]))
@@ -167,27 +223,40 @@ def render_cv_pdf(content: CVContent, out_path: Path) -> Path:
             scope_parts.append(_esc(r.team_note) + ".")
         if scope_parts:
             block.append(Paragraph(" ".join(scope_parts), st["scope"]))
-        block += [Paragraph(_esc(b.text), st["bullet"], bulletText="•") for b in r.bullets]
+        block += [_bullet(_esc(b.text), st["bullet"]) for b in r.bullets]
         story.append(KeepTogether(block))
 
     # --- education, certifications -----------------------------------------------------------
     story += section("Education")
-    for e in content.education:
-        row = Table([[Paragraph(f"{_esc(e['degree'])} — {_esc(e['institution'])}", st["employer"]),
-                      Paragraph(e["dates"], st["dates"])]], colWidths=[usable * 0.78, usable * 0.22])
+    for i, e in enumerate(content.education):
+        if i:
+            story.append(Spacer(1, 5 * scale))
+        row = Table([[Paragraph(f"{_esc(e['degree'])} – {_esc(e['institution'])}", st["employer"]),
+                      Paragraph(e["dates"], st["dates"])]], colWidths=[usable - date_w, date_w])
         row.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                                  ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 0)]))
         block = [row]
-        block += [Paragraph(_esc(n.text), st["bullet"], bulletText="•") for n in e["notes"]]
+        block += [_bullet(_esc(n.text), st["bullet"]) for n in e["notes"]]
         story.append(KeepTogether(block))
     story += section("Certifications")
-    story += [Paragraph(_esc(c), st["bullet"], bulletText="•") for c in content.certifications]
+    story += [_bullet(_esc(c), st["bullet"]) for c in content.certifications]
     if content.footer:
         story.append(Paragraph(_esc(content.footer), st["footer"]))
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    doc = SimpleDocTemplate(str(out_path), pagesize=A4, leftMargin=margin, rightMargin=margin,
-                            topMargin=14 * mm, bottomMargin=13 * mm, title=f"CV — {content.name}",
-                            author=content.name)
+    buf = io.BytesIO()
+    doc = _NoPaddingDoc(buf, pagesize=A4, leftMargin=margin, rightMargin=margin,
+                        topMargin=14 * mm, bottomMargin=13 * mm, title=f"CV – {content.name}", author=content.name)
     doc.build(story)
-    return out_path
+    return buf.getvalue(), doc.page
+
+
+class _NoPaddingDoc(BaseDocTemplate):
+    """SimpleDocTemplate's frame adds 6 pt inside the margins for running text but not for tables,
+    which put the header, employer rows and photo out of line with the text. No padding: one edge."""
+
+    def build(self, flowables, **kw):
+        self._calc()
+        frame = Frame(self.leftMargin, self.bottomMargin, self.width, self.height, id="normal",
+                      leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+        self.addPageTemplates([PageTemplate(id="page", frames=[frame])])
+        super().build(flowables, **kw)

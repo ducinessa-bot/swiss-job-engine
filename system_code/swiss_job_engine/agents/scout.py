@@ -168,21 +168,9 @@ def listings_from_email(llm: LLM, text: str, source: str, rich_text: str = "") -
 
 
 def _gmail_service():
-    from google.auth.transport.requests import Request
-    from google.oauth2.credentials import Credentials
-    from google_auth_oauthlib.flow import InstalledAppFlow
-    from googleapiclient.discovery import build
+    from swiss_job_engine import gmail_auth
 
-    scopes = ["https://www.googleapis.com/auth/gmail.readonly"]
-    folder = DATABASE_PATH.parent
-    token, secrets = folder / "gmail_token.json", folder / "gmail_credentials.json"
-    creds = Credentials.from_authorized_user_file(str(token), scopes) if token.exists() else None
-    if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-    elif not creds or not creds.valid:
-        creds = InstalledAppFlow.from_client_secrets_file(str(secrets), scopes).run_local_server(port=0)
-    token.write_text(creds.to_json(), encoding="utf-8")
-    return build("gmail", "v1", credentials=creds, cache_discovery=False)
+    return gmail_auth.service("gmail_token.json", ["https://www.googleapis.com/auth/gmail.readonly"])
 
 
 def _body_text(payload: dict) -> tuple[str, str]:

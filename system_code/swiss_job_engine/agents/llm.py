@@ -17,7 +17,7 @@ from typing import Any
 import yaml
 
 from swiss_job_engine.database import queries as db
-from swiss_job_engine.paths import AGENT_INSTRUCTIONS_DIR, DATABASE_PATH
+from swiss_job_engine.paths import AGENT_INSTRUCTIONS_DIR, DATABASE_PATH, PROFILE_DIR
 
 # USD per million tokens: (input, output, cache read, cache write)
 PRICES = {
@@ -38,6 +38,18 @@ def settings() -> dict:
 
 def prompt(name: str) -> str:
     return (AGENT_INSTRUCTIONS_DIR / f"{name}.md").read_text(encoding="utf-8")
+
+
+GERMAN_STYLE_GUIDE = PROFILE_DIR / "german_style_guide.md"  # private: corrections from native speakers
+
+
+def language_guide(language: str | None) -> str:
+    """Extra instructions for writing or checking German: the candidate's own style guide and glossary,
+    appended to the system prompt whenever the document is German (empty otherwise)."""
+    if language != "de" or not GERMAN_STYLE_GUIDE.exists():
+        return ""
+    return ("\n\n# German style guide (from native-speaker corrections; follow it, it overrides general habits)\n\n"
+            + GERMAN_STYLE_GUIDE.read_text(encoding="utf-8"))
 
 
 def obj(**properties: Any) -> dict:

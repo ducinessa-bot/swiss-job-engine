@@ -41,3 +41,11 @@ def test_eof_exits_cleanly(monkeypatch):
     monkeypatch.setattr("builtins.input", eof)
     monkeypatch.setattr(menu.os, "system", lambda *_: 0)
     assert menu.main() == 0
+
+
+def test_label_emails_option_runs_mail_label(monkeypatch):
+    calls = []
+    monkeypatch.setattr(menu, "run", lambda *a: calls.append(a))
+    _feed(monkeypatch, ["9", "14", "", "0"])
+    menu.main()
+    assert calls == [("mail", "label", "--days", "14")]

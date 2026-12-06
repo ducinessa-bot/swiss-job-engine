@@ -18,11 +18,11 @@ from pathlib import Path
 import pdfplumber
 import yaml
 
-from swiss_job_engine.agents.llm import BOOL, INT, LLM, STR, arr, obj, profile_for_llm, prompt
+from swiss_job_engine.agents.llm import BOOL, INT, LLM, STR, arr, language_guide, obj, profile_for_llm, prompt
 from swiss_job_engine.agents.scorer import _company_name
 from swiss_job_engine.database import queries as db
 from swiss_job_engine.documents.cover_letter import render_cover_letter
-from swiss_job_engine.documents.cv_content import _numbers, _source_texts, _with_rounding, check_traceability, load_cv_content, normalise_numbers
+from swiss_job_engine.documents.cv_content import _numbers, _source_texts, _with_rounding, check_traceability, load_cv_content, normalise_numbers, style_problems
 from swiss_job_engine.documents.cv_pdf import render_cv_pdf
 from swiss_job_engine.job_postings.ingest import PostingStore
 from swiss_job_engine.parsing.cv_parser import load_cv_pdf
@@ -67,12 +67,15 @@ def to_content(draft: dict, language: str, master: dict, detailed: bool = False)
 
     The detailed version is the standard one plus each role's extra bullets."""
     experience = []
+    master_scopes = {r["role"]: r["scope"] for r in master.get("experience") or [] if r.get("scope")}
     for role in draft["experience"]:
         bullets = role["bullets"] + (role.get("extra_bullets") or [] if detailed else [])
         block: dict = {"role": role["role"], "title_descriptor": role["title_descriptor"], "show_team": role["show_team"],
                        "bullets": bullets}
-        if role["scope_text"]:
+        if (role.get("scope_text") or "").strip():
             block["scope"] = {"text": role["scope_text"], "sources": role["scope_sources"]}
+        elif role["role"] in master_scopes:  # never ship a role without its scope: fall back to the master CV's line
+            block["scope"] = dict(master_scopes[role["role"]])
         experience.append(block)
     notes = {n["degree"]: {"display_degree": n["display_degree"] or n["degree"], "bullets": n["bullets"]} for n in draft["education_notes"]}
     return {"language": language, "headline": draft["headline"], "permit_statement": draft["permit_statement"],
@@ -101,8 +104,12 @@ def _dump(data, path: Path) -> None:
 def build_documents(draft: dict, language: str, folder: Path, profile: dict, master: dict) -> tuple[list[str], dict[str, str]]:
     """Write the standard CV, the detailed CV and the letter, then check them. Returns (problems, CV texts as parsed)."""
     folder.mkdir(parents=True, exist_ok=True)
-    _dump(to_content(draft, language, master), folder / CV_FILES["standard"])
-    _dump(to_content(draft, language, master, detailed=True), folder / CV_FILES["detailed"])
+    permit = (profile.get("work_authorisation") or {}).get(f"cv_statement_{language}")
+    for variant, detailed in (("standard", False), ("detailed", True)):
+        content = to_content(draft, language, master, detailed=detailed)
+        if permit:  # the candidate's approved wording, never the model's paraphrase
+            content["permit_statement"] = permit
+        _dump(content, folder / CV_FILES[variant])
     _dump(draft["cover_letter"], folder / "cover_letter.yaml")
     return render_and_check(folder, profile, language)
 
@@ -135,6 +142,7 @@ def render_and_check(folder: Path, profile: dict, language: str) -> tuple[list[s
             problems.append(f"{label}: parser recovered {len(document.analysis.roles)} of {len(content.roles)} roles")
     letter = yaml.safe_load((folder / "cover_letter.yaml").read_text(encoding="utf-8"))
     problems += letter_problems(letter, language, profile)
+    problems += [f"cover letter: {a}" for a in style_problems(yaml.safe_dump(letter, allow_unicode=True), language)]
     ident = profile["identity"]
     sender = [ident["address"]["value"], ident["phone"]["value"], ident["email"]["value"], ident.get("links", {}).get("linkedin", "")]
     letter_path = render_cover_letter(letter, name, sender, language, folder / f"{name.replace(' ', '_')}_Cover_Letter_{language.upper()}.pdf")
@@ -144,8 +152,10 @@ def render_and_check(folder: Path, profile: dict, language: str) -> tuple[list[s
     return problems, texts
 
 
-def review(llm: LLM, profile: dict, posting: str, cv_text: str, letter: dict | None, detailed_text: str | None = None) -> dict:
-    system = f"{prompt('critic')}\n\n# Candidate profile (the only source of truth)\n\n{profile_for_llm(profile)}"
+def review(llm: LLM, profile: dict, posting: str, cv_text: str, letter: dict | None, detailed_text: str | None = None,
+           language: str | None = None) -> dict:
+    system = (f"{prompt('critic')}\n\n# Candidate profile (the only source of truth)\n\n{profile_for_llm(profile)}"
+              + language_guide(language))
     letter_text = ("\n\n".join([letter["subject"], letter["salutation"], *letter["paragraphs"], letter["closing"]])
                    if letter else "(no cover letter: grade the CV alone)")
     detailed = (f"<cv_detailed_as_parsed>\n{detailed_text}\n</cv_detailed_as_parsed>\n\n" if detailed_text else "")
@@ -162,7 +172,7 @@ def baseline_review(llm: LLM, profile: dict, posting: str, language: str) -> dic
         pdf = Path(tmp) / "master.pdf"
         render_cv_pdf(content, pdf)
         text = load_cv_pdf(pdf).text
-    return review(llm, profile, posting, text, None)
+    return review(llm, profile, posting, text, None, language=language)
 
 
 GRADE_LINE = re.compile(r"^\*\*(?:CV )?[Gg]rade:.*?(\d+)/10\*\*", re.M)
@@ -227,7 +237,8 @@ def run_tailor(conn: sqlite3.Connection, store: PostingStore, llm: LLM, profile:
     score = conn.execute("SELECT missing, matched FROM scores WHERE job_id=? ORDER BY id DESC LIMIT 1", (job_id,)).fetchone()
     posting = f"<posting>\nTitle: {job['title']}\nCompany: {company}\n\n{record['text']}\n</posting>"
     system = (f"{prompt('tailor')}\n\n# Candidate profile\n\n{profile_for_llm(profile)}\n\n# Baseline CV wording\n\n{master_text}"
-              + (f"\n\n# Baseline wording, detailed version (more bullets per role)\n\n{detailed_text}" if detailed_text else ""))
+              + (f"\n\n# Baseline wording, detailed version (more bullets per role)\n\n{detailed_text}" if detailed_text else "")
+              + language_guide(language))
     base = f"Write in: {'German' if language == 'de' else 'English'}.\n\n{posting}"
     if score and score["missing"]:
         base += f"\n\nKnown gaps from the Scorer (don't hide them with invented claims): {score['missing']}"
@@ -253,7 +264,7 @@ def run_tailor(conn: sqlite3.Connection, store: PostingStore, llm: LLM, profile:
             problems, texts = build_documents(draft, language, folder, profile, master)
             verdict = None
             if not problems:  # the expensive review only runs on documents that pass the automatic checks
-                verdict = review(llm, profile, posting, texts["standard"], draft["cover_letter"], texts.get("detailed"))
+                verdict = review(llm, profile, posting, texts["standard"], draft["cover_letter"], texts.get("detailed"), language)
             previous = draft
         if not problems and verdict and verdict["verdict"] == "pass" and not verdict["required_edits"]:
             break
@@ -266,7 +277,45 @@ def run_tailor(conn: sqlite3.Connection, store: PostingStore, llm: LLM, profile:
     return TailorResult(folder, not problems and bool(verdict) and verdict["verdict"] == "pass" and not verdict["required_edits"], rounds, report)
 
 
-EDIT_SCHEMA = obj(edits=arr(obj(file={"type": "string", "enum": ["cv", "letter"]}, find=STR, replace=STR)), not_done=arr(STR))
+EDIT_SCHEMA = obj(edits=arr(obj(
+    action={"type": "string", "enum": ["replace", "add_bullet_after", "remove_bullet"]},
+    file={"type": "string", "enum": ["cv", "letter"]}, find=STR, replace=STR, sources=arr(STR))), not_done=arr(STR))
+
+
+def _bullet_lists(data):
+    """Every list of bullets ({text, sources} items) in a CV structure: role bullets, extra bullets, education notes."""
+    if isinstance(data, dict):
+        for v in data.values():
+            yield from _bullet_lists(v)
+    elif isinstance(data, list):
+        if data and all(isinstance(x, dict) and "text" in x for x in data):
+            yield data
+        for x in data:
+            yield from _bullet_lists(x)
+
+
+def add_bullet_after(data, anchor: str, text: str, sources: list[str]) -> int:
+    """Insert a new bullet right after the bullet containing `anchor`. Returns how many lists changed."""
+    hits = 0
+    for items in list(_bullet_lists(data)):
+        for i, item in enumerate(items):
+            if isinstance(item.get("text"), str) and anchor in item["text"]:
+                items.insert(i + 1, {"text": text, "sources": list(sources)})
+                hits += 1
+                break
+    return hits
+
+
+def remove_bullet(data, anchor: str) -> int:
+    """Delete the bullet containing `anchor` (scope lines are not bullets and are never touched)."""
+    hits = 0
+    for items in list(_bullet_lists(data)):
+        for i, item in enumerate(items):
+            if isinstance(item.get("text"), str) and anchor in item["text"]:
+                del items[i]
+                hits += 1
+                break
+    return hits
 
 
 def replace_in(data, find: str, new: str) -> tuple[object, int]:
@@ -310,7 +359,9 @@ def revise_folder(llm: LLM, profile: dict, folder: Path, suggestions: list[str],
     paths = {k: p for k, p in paths.items() if p.exists()}
     texts = {k: p.read_text(encoding="utf-8") for k, p in paths.items()}
     cv_shown = texts.get("detailed", texts["standard"])  # the detailed CV contains every sentence of the standard one
-    system = f"{prompt('editor')}\n\n# Candidate profile (the only source of truth)\n\n{profile_for_llm(profile)}"
+    language = (yaml.safe_load(texts["standard"]) or {}).get("language")
+    system = (f"{prompt('editor')}\n\n# Candidate profile (the only source of truth)\n\n{profile_for_llm(profile)}"
+              + language_guide(language))
     user = f"<cv>\n{cv_shown}\n</cv>\n\n<letter>\n{texts['letter']}\n</letter>\n\n"
     if suggestions:
         user += "The Critic's suggested changes:\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(suggestions, 1)) + "\n\n"
@@ -321,13 +372,21 @@ def revise_folder(llm: LLM, profile: dict, folder: Path, suggestions: list[str],
     done, not_done = [], list(result["not_done"])
     for e in result["edits"]:
         targets = [k for k in ("standard", "detailed") if k in data] if e["file"] == "cv" else ["letter"]
+        action = e.get("action", "replace")
         hits = 0
         for k in targets:
-            data[k], h = replace_in(data[k], e["find"], e["replace"])
-            hits += h
+            if action == "add_bullet_after":
+                hits += add_bullet_after(data[k], e["find"], e["replace"], e.get("sources") or [])
+            elif action == "remove_bullet":
+                hits += remove_bullet(data[k], e["find"])
+            else:
+                data[k], h = replace_in(data[k], e["find"], e["replace"])
+                hits += h
         label = "CV" if e["file"] == "cv" else "letter"
+        what = {"add_bullet_after": f"new bullet '{e['replace']}' after '{e['find']}'",
+                "remove_bullet": f"removed the bullet '{e['find']}'"}.get(action, f"'{e['find']}' -> '{e['replace']}'")
         if hits:
-            done.append(f"{label}: '{e['find']}' -> '{e['replace']}'")
+            done.append(f"{label}: {what}")
         else:
             not_done.append(f"{label}: couldn't find '{e['find']}' (change it by hand)")
     if done:
@@ -345,7 +404,8 @@ def add_detailed_version(llm: LLM, profile: dict, folder: Path, language: str) -
     detailed_master = master_content_path(language).with_name("cv_content_detailed.yaml")
     posting = (folder / "posting.txt").read_text(encoding="utf-8") if (folder / "posting.txt").exists() else ""
     system = (f"{prompt('tailor')}\n\n# Candidate profile\n\n{profile_for_llm(profile)}\n\n"
-              f"# Baseline wording, detailed version\n\n{detailed_master.read_text(encoding='utf-8') if detailed_master.exists() else ''}")
+              f"# Baseline wording, detailed version\n\n{detailed_master.read_text(encoding='utf-8') if detailed_master.exists() else ''}"
+              + language_guide(language))
     user = (f"Write in: {'German' if language == 'de' else 'English'}.\n\n<posting>\n{posting}\n</posting>\n\n"
             f"<tailored_cv>\n{yaml.safe_dump(standard, allow_unicode=True, sort_keys=False)}\n</tailored_cv>\n\n"
             "This tailored CV is final. Give only the extra bullets per role for its detailed version (see 'extra_bullets' "
@@ -365,7 +425,7 @@ def check_folder(llm: LLM, profile: dict, folder: Path, language: str, posting: 
     letter = yaml.safe_load((folder / "cover_letter.yaml").read_text(encoding="utf-8"))
     verdict = None
     if texts and (always_review or not problems):
-        verdict = review(llm, profile, posting, texts["standard"], letter, texts.get("detailed"))
+        verdict = review(llm, profile, posting, texts["standard"], letter, texts.get("detailed"), language)
     return problems, verdict
 
 

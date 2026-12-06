@@ -415,3 +415,52 @@ def test_revise_applies_cv_edits_to_both_versions_and_passes_the_instruction(con
         assert _yaml.safe_load((tmp_path / name).read_text(encoding="utf-8"))["bullets"][0] == "coordinated 9 analysts"
     sent = client.calls[0]["messages"][0]["content"]
     assert "1. change led to coordinated" in sent and "apply 1, not 2" in sent and len(done) == 1
+
+
+def test_german_style_guide_is_added_only_for_german(tmp_path, monkeypatch):
+    guide = tmp_path / "german_style_guide.md"
+    guide.write_text("Use 'Vereinigtes Königreich'.", encoding="utf-8")
+    monkeypatch.setattr(llm_module, "GERMAN_STYLE_GUIDE", guide)
+    assert "Vereinigtes Königreich" in llm_module.language_guide("de")
+    assert llm_module.language_guide("en") == "" and llm_module.language_guide(None) == ""
+    monkeypatch.setattr(llm_module, "GERMAN_STYLE_GUIDE", tmp_path / "missing.md")
+    assert llm_module.language_guide("de") == ""
+
+
+def test_empty_scope_falls_back_to_the_master_cv():
+    from swiss_job_engine.agents.tailor import to_content
+
+    draft = {"headline": "h", "permit_statement": "p", "summary": {}, "skills": [], "languages": {}, "footer": "f",
+             "education_notes": [], "cover_letter": {},
+             "experience": [{"role": "r1", "title_descriptor": False, "show_team": False, "scope_text": " ", "scope_sources": [],
+                             "bullets": [], "extra_bullets": []}]}
+    master = {"experience": [{"role": "r1", "scope": {"text": "Owned planning.", "sources": ["r1"]}}]}
+    for detailed in (False, True):
+        assert to_content(draft, "en", master, detailed)["experience"][0]["scope"]["text"] == "Owned planning."
+
+
+def test_revise_can_split_a_bullet_into_a_new_one(conn, llm_cache, tmp_path):
+    import json as _json
+
+    import yaml as _yaml
+
+    from swiss_job_engine.agents.tailor import revise_folder
+
+    notes = {"education_notes": {"MSc": {"bullets": [
+        {"text": "Modules include Data Engineering. In a team of 5, benchmarked 3 agents.", "sources": ["education", "bench"]},
+        {"text": "Web app.", "sources": ["app"]}]}}}
+    for name in ("cv_content.yaml", "cv_content_detailed.yaml"):
+        (tmp_path / name).write_text(_yaml.safe_dump(notes), encoding="utf-8")
+    (tmp_path / "cover_letter.yaml").write_text(_yaml.safe_dump({"subject": "s"}), encoding="utf-8")
+    answer = {"edits": [
+        {"action": "replace", "file": "cv", "find": " In a team of 5, benchmarked 3 agents.", "replace": "", "sources": []},
+        {"action": "add_bullet_after", "file": "cv", "find": "Modules include Data Engineering.",
+         "replace": "In a team of 5, benchmarked 3 agents.", "sources": ["bench"]},
+        {"action": "remove_bullet", "file": "cv", "find": "Web app.", "replace": "", "sources": []}], "not_done": []}
+    done, not_done = revise_folder(LLM(conn, "tailor", FakeClient(_json.dumps(answer))), {"identity": {}}, tmp_path,
+                                   [], "The project must be a new bullet")
+    assert len(done) == 3 and not not_done
+    for name in ("cv_content.yaml", "cv_content_detailed.yaml"):
+        bullets = _yaml.safe_load((tmp_path / name).read_text(encoding="utf-8"))["education_notes"]["MSc"]["bullets"]
+        assert [b["text"] for b in bullets] == ["Modules include Data Engineering.", "In a team of 5, benchmarked 3 agents."]
+        assert bullets[1]["sources"] == ["bench"]

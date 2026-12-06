@@ -20,6 +20,11 @@ A numbered menu appears. Type a number and press Enter; the menu asks you everyt
 | 6 | Outreach briefing + German draft message for one company (never sent) | about $0.30–1 |
 | 7 | Weekly plan, market analysis, follow-ups due, money spent so far | see menu |
 | 8 | Open a folder: tailored CVs, profile, Excel tracker, this guide | free |
+| 9 | Label my job emails in Gmail: finds recent emails about applications and networking, shows the list, and after you say yes adds the labels `JobEngine/Applications` and `JobEngine/Networking`. Only adds labels; nothing is sent, moved or deleted. Needs Gmail connected (recipe N). | about $0.01–0.05 |
+
+**Posting files.** Once a posting from `to_add` is in the tracker (fit check or tailoring), the file
+moves to `to_add\done`. If you edit a posting and run it again, the edited text is stored as a new
+version of that job and the new version is the one used.
 
 **Two CVs per job.** Every tailoring makes a standard CV (`<Name>_CV_EN.pdf`) and a detailed one
 (`<Name>_CV_EN_detailed.pdf`, more results per role). Both are checked and both fit 2 pages; you pick
@@ -362,6 +367,8 @@ The Scout reads alert emails with read-only access; it can't send, delete or cha
 3. Save it as `4_application_tracker\gmail_credentials.json`. Keep it private; this folder isn't published.
 4. Run `.\job scout run`. A browser opens: sign in as your job-search Gmail and allow read access.
 
+Menu option 9 (label job emails) asks once for a second, broader permission (Google's screen describes it as reading and changing your email): Google has no narrower permission that allows adding labels. The engine only ever adds the two JobEngine labels with it; it is stored separately (`gmail_token_labels.json`) so the Scout stays read-only.
+
 In test mode, Google asks you to sign in again about every 7 days. Which emails count as alerts is the
 `gmail_query` line in `2_job_postings_found\scout_config.yaml`. It currently reads jobs.ch (alerts and
 recommendations), XING, jobup, ostjob, LinkedIn and Indeed. JobScout24 was removed: you unsubscribed, and
@@ -405,7 +412,18 @@ run the commands above and use your API key; `/linguist` uses your Claude Code p
 
 ---
 
-## 4. Editing YAML files safely
+## 4. Editing a CV: three ways
+
+1. **Ask the agent** (`.\job revise <folder> --change="..."`): it can reword text, add a new
+   bullet, split one bullet into two, move or remove a bullet. Each change is checked against your
+   profile and the CV is rebuilt.
+2. **Edit the Word copy**: every CV build writes a `.docx` next to the PDF (same name). Open it in
+   Word, change anything, then *File → Save As → PDF* to send it. The engine does not read Word
+   edits back: the next rebuild of that CV overwrites the `.docx`, and Word changes are not checked
+   against your profile. Use it for final touches just before sending.
+3. **Edit the YAML** (`cv_content.yaml`), then `.\job cv build <file>`: permanent, and checked.
+
+## 4b. Editing YAML files safely
 
 `.yaml` files are plain text, but the spacing matters:
 

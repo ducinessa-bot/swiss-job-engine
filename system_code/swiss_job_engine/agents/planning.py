@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from swiss_job_engine.agents.llm import LLM, profile_for_llm, prompt
+from swiss_job_engine.agents.llm import LLM, language_guide, profile_for_llm, prompt
 from swiss_job_engine.database import queries as db
 from swiss_job_engine.job_postings.ingest import PostingStore
 from swiss_job_engine.job_postings.text_normalization import normalize_company
@@ -64,7 +64,7 @@ def run_connector(conn: sqlite3.Connection, store: PostingStore, llm: LLM, profi
     if earlier:
         request += ("\nShe has applied here before. The brief and the draft must take this into account:\n"
                     + "\n".join(f"- {r['title']}, {r['applied_at'][:10]}: {r['status']}" for r in earlier))
-    system = f"{prompt('connector')}\n\n# Candidate profile\n\n{profile_for_llm(profile)}"
+    system = f"{prompt('connector')}\n\n# Candidate profile\n\n{profile_for_llm(profile)}" + language_guide("de")  # drafts are German
     text = llm.text("writing", system, request, web_search=10, blocked_domains=BLOCKED_DOMAINS)
     NETWORKING_DIR.mkdir(parents=True, exist_ok=True)
     out = NETWORKING_DIR / f"{date.today()}_{_slug(company)}.md"

@@ -96,7 +96,10 @@ def _recent_jobs(limit: int = 20) -> list[sqlite3.Row]:
     return _db().execute(
         "SELECT j.id, j.title, j.status, COALESCE(c.name, a.name, '?') AS company FROM jobs j "
         "LEFT JOIN companies c ON c.id = j.company_id LEFT JOIN companies a ON a.id = j.agency_id "
-        "WHERE j.duplicate_of IS NULL ORDER BY j.id DESC LIMIT ?", (limit,)).fetchall()
+        # one line per job: its latest version (an edited posting is stored as a new version of the first)
+        "WHERE NOT EXISTS (SELECT 1 FROM jobs n WHERE n.id > j.id AND "
+        "(n.duplicate_of = j.id OR (j.duplicate_of IS NOT NULL AND n.duplicate_of = j.duplicate_of))) "
+        "ORDER BY j.id DESC LIMIT ?", (limit,)).fetchall()
 
 
 def _slug(text: str) -> str:
@@ -153,17 +156,22 @@ def choose_posting() -> tuple[str, str] | None:
     return None
 
 
-def score_first(target: tuple[str, str]) -> tuple[str, str] | None:
-    """Optional fit check before paying for a CV. Returns the job to tailor, or None to stop."""
+TAILOR_QUESTION = "\n  Tailor a CV for this job? (2–5 minutes, about $0.60 to $2)"
+
+
+def score_first(target: tuple[str, str]) -> tuple[tuple[str, str] | None, bool]:
+    """Optional fit check before paying for a CV.
+
+    Returns (the job to tailor, or None to stop; whether she already said yes to tailoring it)."""
     from swiss_job_engine.cli import add_and_score
 
     if target[0] == "job" and _db().execute("SELECT 1 FROM scores WHERE job_id=?", (int(target[1]),)).fetchone():
         if yes("This job was already scored. See the fit check?"):
             run("jobs", "--id", target[1])
-            return ("job", target[1]) if yes("\n  Tailor a CV for this job?") else None
-        return target
+            return (("job", target[1]), True) if yes(TAILOR_QUESTION) else (None, False)
+        return target, False
     if not yes("Check how well this job fits you first? (about $0.07)"):
-        return target
+        return target, False
     try:
         if target[0] == "file":
             job_id = add_and_score(target[1])
@@ -173,11 +181,11 @@ def score_first(target: tuple[str, str]) -> tuple[str, str] | None:
             run("jobs", "--id", target[1])
     except SystemExit as exc:
         print(c(RED, f"  {exc.code}"))
-        return None
+        return None, False
     except Exception as exc:  # noqa: BLE001 — show it, don't crash the menu
         print(c(RED, f"  Stopped: {exc}"))
-        return None
-    return ("job", str(job_id)) if yes("\n  Tailor a CV for this job?") else None
+        return None, False
+    return (("job", str(job_id)), True) if yes(TAILOR_QUESTION) else (None, False)
 
 
 def tailored_folders() -> list[Path]:
@@ -225,16 +233,15 @@ def tailor() -> None:
     target = choose_posting()
     if not target:
         return
-    target = score_first(target)
+    target, confirmed = score_first(target)
     if not target:
+        return
+    if not confirmed and not yes(TAILOR_QUESTION):  # one yes per tailoring, never two
         return
     lang = {"1": [], "2": ["--language", "de"], "3": ["--language", "en"]}.get(
         ask("Language: 1 = same as the posting, 2 = German, 3 = English  [1]: ") or "1", [])
-    print(c(DIM, "\n  This writes a CV and cover letter from your full profile and master CV, then the Critic"
-                 "\n  checks them and grades them 0–10 (your master CV first, then the tailored one)."
-                 "\n  Takes 2–5 minutes and costs about $0.60 to $2."))
-    if not yes("Go ahead?"):
-        return
+    print(c(DIM, "\n  Writing a standard and a detailed CV and a cover letter from your full profile and master CV;"
+                 "\n  the Critic then checks and grades them 0–10 (your master CV first, then the tailored one)."))
     argv = ["tailor", "--file", target[1]] if target[0] == "file" else ["tailor", target[1]]
     run(*argv, *lang)
     folders = tailored_folders()
@@ -387,6 +394,14 @@ def folders() -> None:
         open_path(places[i][1])
 
 
+def label_emails() -> None:
+    print(c(DIM, "  Finds recent emails about your applications and networking and adds the Gmail labels\n"
+                 "  JobEngine/Applications and JobEngine/Networking. It only adds labels: nothing is sent,\n"
+                 "  moved or deleted. You see the list before anything changes (about $0.01-0.05)."))
+    days = ask("How many days back? [Enter = 30] ").strip()
+    run("mail", "label", "--days", days if days.isdigit() else "30")
+
+
 MENU = [
     ("Tailor my CV + cover letter for a job", tailor),
     ("Improve or re-check a CV I already tailored", recheck),
@@ -396,6 +411,7 @@ MENU = [
     ("Prepare outreach to a company", outreach),
     ("Weekly plan, market, costs", planning),
     ("Open a folder or file", folders),
+    ("Label my job emails in Gmail (applications, networking)", label_emails),
 ]
 
 

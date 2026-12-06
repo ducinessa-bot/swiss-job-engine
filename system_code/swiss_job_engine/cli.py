@@ -260,10 +260,7 @@ def tailor(args: argparse.Namespace) -> int:
     if args.file:  # one posting file (e.g. from the old "2 - Agent\jobs" folder): add it, skip the Scorer
         from swiss_job_engine.agents.scout import add_posting_text
 
-        r = add_posting_text(conn, _store(), _llm(conn, "scout"), Path(args.file))
-        conn.commit()
-        job_id = r.duplicate_of or r.job_id
-        print(f"posting {r.status}: job {job_id}")
+        job_id = _posting_from_file(conn, Path(args.file))
     if job_id is None:
         print("give a job number (from: jobs) or --file <posting.txt>")
         return 2
@@ -325,15 +322,38 @@ def add_detailed(args: argparse.Namespace) -> int:
     return 0
 
 
+def _posting_from_file(conn, path: Path) -> int:
+    """Add one posting file and return the job to work on.
+
+    An edited copy of a posting already in the tracker is stored as a new version (linked to the first one
+    for market counts), and that new version is the one used, so your edits are what the agents read.
+    A file from the to_add folder moves to to_add/done once it is in the tracker.
+    """
+    from swiss_job_engine.agents.scout import TO_ADD_DIR, add_posting_text
+
+    r = add_posting_text(conn, _store(), _llm(conn, "scout"), path)
+    conn.commit()
+    job_id = r.job_id
+    if r.status == "near_duplicate":
+        print(f"posting updated: job {job_id} (your edited version of job {r.duplicate_of})")
+    elif r.status == "exact_duplicate":
+        print(f"posting already in the tracker unchanged: job {job_id}")
+    else:
+        print(f"posting added: job {job_id}")
+    if path.resolve().parent == TO_ADD_DIR.resolve():
+        done = TO_ADD_DIR / "done"
+        done.mkdir(exist_ok=True)
+        shutil.move(str(path), done / path.name)
+        print(f"moved {path.name} to to_add\\done")
+    return job_id
+
+
 def add_and_score(path: str) -> int:
     """Add one posting file and score it. Returns the job number (used by the menu)."""
     from swiss_job_engine.agents.scout import add_posting_text
 
     conn = _open_database()
-    r = add_posting_text(conn, _store(), _llm(conn, "scout"), Path(path))
-    conn.commit()
-    job_id = r.duplicate_of or r.job_id
-    print(f"posting {r.status}: job {job_id}")
+    job_id = _posting_from_file(conn, Path(path))
     _run_scorer(conn, _store(), [job_id], None)
     _print_job(conn, job_id)
     return job_id
@@ -462,6 +482,43 @@ def strategist_run(_: argparse.Namespace) -> int:
     llm = _llm(conn, "strategist")
     print(f"written: {run_strategist(conn, llm)}")
     _spent(llm)
+    return 0
+
+
+def mail_label(args: argparse.Namespace) -> int:
+    """Sort recent job-search emails into the Applications and Networking labels (labels only, never sends)."""
+    from swiss_job_engine.agents import mail_labeller as ml
+
+    if not (DATABASE_PATH.parent / "gmail_credentials.json").exists():
+        print("Gmail is not connected yet: see HOW_TO_USE.md, recipe N.")
+        return 1
+    conn = _open_database()
+    llm = _llm(conn, "mail_labeller")
+    print("Opening Gmail (the first time, a browser asks you to allow labelling)...")
+    service = ml.gmail_service()
+    threads = ml.find_candidates(service, args.days)
+    if not threads:
+        print(f"No unlabelled job-search emails in the last {args.days} days.")
+        return 0
+    print(f"Sorting {len(threads)} email threads...")
+    result = ml.classify(llm, threads)
+    plan = {tid: cat for tid, (cat, _) in result.items() if cat in ml.LABELS}
+    by_id = {t.id: t for t in threads}
+    for category, label in ml.LABELS.items():
+        rows = [tid for tid, cat in plan.items() if cat == category]
+        print(f"\n{label}: {len(rows)}")
+        for tid in rows:
+            t = by_id[tid]
+            print(f"  - {t.date[:16]:16}  {t.sender[:35]:35}  {t.subject[:70]}")
+    skipped = len(threads) - len(plan)
+    print(f"\nLeft unlabelled (alerts, newsletters, personal): {skipped}.  Cost so far: ${llm.spent_usd:.3f}")
+    if not plan:
+        return 0
+    if not args.yes and input("\nAdd these labels in Gmail? Nothing else changes. [y/N] ").strip().lower() not in ("y", "yes", "j", "ja", "s", "sim"):
+        print("Nothing labelled.")
+        return 0
+    done = ml.apply_labels(service, plan, ml.ensure_labels(service))
+    print(f"Labelled {done} threads.")
     return 0
 
 
@@ -674,6 +731,12 @@ def build_parser() -> argparse.ArgumentParser:
     lib.add_argument("content", help="path to linkedin_content.yaml")
     lib.add_argument("--force", action="store_true", help="write even if checks fail (preview only)")
     lib.set_defaults(fn=linkedin_build)
+
+    ml = sub.add_parser("mail", help="Gmail: label job-search emails").add_subparsers(dest="action", required=True)
+    mll = ml.add_parser("label", help="sort recent emails into JobEngine/Applications and JobEngine/Networking")
+    mll.add_argument("--days", type=int, default=30, help="how far back to look (default 30)")
+    mll.add_argument("--yes", action="store_true", help="apply without asking")
+    mll.set_defaults(fn=mail_label)
 
     sub.add_parser("privacy-check", help="scan committable files for private data").set_defaults(fn=privacy_check)
     return p

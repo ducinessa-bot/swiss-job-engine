@@ -105,7 +105,15 @@ def normalise_numbers(text: str, lang: str) -> str:
     return text
 
 
-_COUNTRIES = {"de": {"Brazil": "Brasilien", "UK": "Grossbritannien"}}
+_COUNTRIES = {"de": {"Brazil": "Brasilien", "UK": "Vereinigtes Königreich", "United Kingdom": "Vereinigtes Königreich"}}
+
+
+def _local_country(text: str | None, lang: str) -> str | None:
+    """'London, UK' -> 'London, Vereinigtes Königreich' in a German CV (country name at the end only)."""
+    for en, local in _COUNTRIES.get(lang, {}).items():
+        if text:
+            text = re.sub(rf"\b{en}$", local, text)
+    return text
 
 
 def _localised(role: dict, key: str, lang: str):
@@ -114,18 +122,15 @@ def _localised(role: dict, key: str, lang: str):
 
 
 def _employer_line(role: dict, all_roles: list[dict], lang: str = "en") -> str:
-    """'Employer — unit/industry, location', filling gaps from other roles at the same employer."""
+    """'Employer – unit/industry, location', filling gaps from other roles at the same employer."""
     same = [role] + [r for r in all_roles if r["employer"] == role["employer"]]
     pick = lambda key: next((v for r in same if (v := _localised(r, key, lang))), None)  # noqa: E731
     descriptor = pick("unit") or pick("industry")
     if descriptor:
         descriptor = descriptor[0].upper() + descriptor[1:]
-    location = pick("location")
-    if location:
-        for en, local in _COUNTRIES.get(lang, {}).items():
-            location = re.sub(rf"\b{en}$", local, location)
+    location = _local_country(pick("location"), lang)
     tail = ", ".join(x for x in (descriptor, location) if x)
-    return f"{role['employer']} — {tail}" if tail else role["employer"]
+    return f"{role['employer']} – {tail}" if tail else role["employer"]
 
 
 # --- loading ---------------------------------------------------------------------------------
@@ -201,7 +206,7 @@ def load_cv_content(content_path: Path, profile: dict, evidence_dir: Path) -> CV
                                              if extra.get("text") else [])
         education.append({
             "degree": extra.get("display_degree", e["degree"]),  # shorter label, same degree
-            "institution": e["institution"],
+            "institution": _local_country(e["institution"], lang),
             "dates": f"{month_year(dates.get('start'))} – {month_year(dates.get('end'))}",
             "notes": [Bullet(n["text"], n.get("sources", [])) for n in raw_notes],
         })
@@ -212,7 +217,7 @@ def load_cv_content(content_path: Path, profile: dict, evidence_dir: Path) -> CV
             continue  # shown under languages
         year = str(cert.get("awarded", ""))[:4]
         issuer = cert.get("issuer", "").split(",")[0]
-        certifications.append(f"{cert['name']} — {issuer}, {year}")
+        certifications.append(f"{cert['name']} – {issuer}, {year}")
 
     hidden = _hidden(c)
     photo = None
@@ -291,19 +296,62 @@ def _source_texts(profile: dict) -> dict[str, str]:
     return index
 
 
+def _similar(a: str, b: str) -> bool:
+    """Near-identical wording (a bullet that only restates the scope line)."""
+    import difflib
+
+    norm = lambda s: " ".join(s.split()).lower()  # noqa: E731
+    return difflib.SequenceMatcher(None, norm(a), norm(b)).ratio() > 0.7
+
+
+# Wording a native German speaker struck from the candidate's German CV, with the advice to show.
+GERMAN_AVOID = {
+    r"\bgeschäftliche[n]? Anforderungen\b": "don't use 'geschäftliche Anforderungen'",
+    r"\betwa\b": "use 'wie' instead of 'etwa'",
+    r"Fachfrau": "use 'Datenanalystin', never 'Fachfrau'",
+    r"\bu\. a\.": "write 'u.a.', not 'u. a.'",
+}
+# A mark ("76/100", "(70/100)", "(79 %)"). UK MSc marks read as low to Swiss readers (70 = Distinction).
+_MARK = re.compile(r"\b\d{2}(?:[.,]\d+)?\s*/\s*100\b")
+# "(79 %)" is a mark only in a line about modules or the dissertation; elsewhere it is a project result.
+_PERCENT_MARK = re.compile(r"\(\s*\d{2}(?:[.,]\d+)?\s*%\s*\)")
+_GRADED = re.compile(r"Modul|Dissertation|Masterarbeit", re.IGNORECASE)
+
+
+def _msc_mark(text: str):
+    """The first module or dissertation mark in an MSc note, or None."""
+    return _MARK.search(text) or (_PERCENT_MARK.search(text) if _GRADED.search(text) else None)
+
+
+def style_problems(text: str, language: str) -> list[str]:
+    """German phrases the candidate's reviewer ruled out."""
+    if language != "de":
+        return []
+    return [advice for pattern, advice in GERMAN_AVOID.items() if re.search(pattern, text)]
+
+
 def check_traceability(content: CVContent, profile: dict) -> list[str]:
     """Problems found; empty list = every number traced and every cited id exists."""
     index = _source_texts(profile)
     problems: list[str] = []
     blocks: list[tuple[str, Bullet]] = [("summary", content.summary), ("languages", content.languages_line)]
     for r in content.roles:
-        if r.scope:
+        if r.scope and r.scope.text.strip():
             blocks.append((f"{r.role_id} scope", r.scope))
+            for i, b in enumerate(r.bullets):
+                if _similar(b.text, r.scope.text):
+                    problems.append(f"{r.role_id} bullet {i + 1}: repeats the scope line; delete it or say something new")
+        else:  # the candidate's rule: every role shows what it was responsible for, in every CV
+            problems.append(f"{r.role_id}: scope line missing (every role must state its scope, in every CV)")
         blocks += [(f"{r.role_id} bullet {i + 1}", b) for i, b in enumerate(r.bullets)]
     for e in content.education:
         blocks += [(f"education {e['degree']} note {i + 1}", n) for i, n in enumerate(e["notes"])]
+        if e["degree"].startswith("MSc"):  # the candidate's rule: no MSc module or dissertation marks on a CV
+            problems += [f"education {e['degree']} note {i + 1}: remove the mark ('{m.group()}'); MSc marks never go on a CV"
+                         for i, n in enumerate(e["notes"]) for m in [_msc_mark(n.text)] if m]
 
     for where, b in blocks:
+        problems += [f"{where}: {advice}" for advice in style_problems(b.text, content.language)]
         missing_ids = [s for s in b.sources if s not in index]
         if missing_ids:
             problems.append(f"{where}: cites unknown source ids {missing_ids}")
