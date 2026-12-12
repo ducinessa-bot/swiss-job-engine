@@ -36,6 +36,9 @@ _EMPLOYER_LINE = re.compile(
     rf"^(?P<company>[^|]+?)\s+(?:--|—|–)\s+(?P<industry>.+?)\s+(?P<period>{_DATE_RANGE.pattern})\s*$"
 )
 
+# "Job Title      MM/YYYY – MM/YYYY" followed by an "Employer – Industry, Location" line.
+_TITLE_LINE = re.compile(rf"^(?P<title>[^|]+?)\s+(?P<period>{_DATE_RANGE.pattern})\s*$")
+
 _PERMIT = re.compile(
     r"permit|bewilligung|ausweis\s*[bc]\b|aufenthalt|niederlassung|work authori[sz]ation|right to work",
     re.IGNORECASE,
@@ -67,7 +70,7 @@ class RoleEntry:
     start_ok: bool
     end_ok: bool
     bullets: int
-    layout: str  # "inline_labels" | "employer_line"
+    layout: str  # "inline_labels" | "employer_line" | "title_first"
     titles_collapsed: bool = False
 
 
@@ -200,19 +203,24 @@ def _parse_roles(nonempty: list[str]) -> tuple[list[RoleEntry], list[str], list[
             continue
         entry: RoleEntry | None = None
         m = _INLINE_ROLE.match(ln)
+        nxt = nonempty[i + 1] if i + 1 < len(nonempty) else ""
         if m:
             period = m.group("period")
             entry = _make_entry(m.group("company"), m.group("title"), period, "inline_labels", bad_dates)
+        elif _is_title_first(ln, nxt):
+            m3 = _TITLE_LINE.match(ln)
+            company = re.split(r"\s+(?:--|—|–)\s+", nxt)[0]
+            entry = _make_entry(company, m3.group("title"), m3.group("period"), "title_first", bad_dates)
+            i += 1  # consume employer line
         else:
             m2 = _EMPLOYER_LINE.match(ln)
             if m2:
-                title = nonempty[i + 1] if i + 1 < len(nonempty) else ""
-                entry = _make_entry(m2.group("company"), title, m2.group("period"), "employer_line", bad_dates)
-                entry.titles_collapsed = "|" in title
+                entry = _make_entry(m2.group("company"), nxt, m2.group("period"), "employer_line", bad_dates)
+                entry.titles_collapsed = "|" in nxt
                 i += 1  # consume title line
         if entry:
             j = i + 1
-            while j < len(nonempty) and not _INLINE_ROLE.match(nonempty[j]) and not _EMPLOYER_LINE.match(nonempty[j]):
+            while j < len(nonempty) and not _starts_role(nonempty, j):
                 if nonempty[j].upper() == nonempty[j] and nonempty[j].lower().strip() in STANDARD_HEADINGS:
                     break
                 if _is_bullet(nonempty[j]):
@@ -222,6 +230,17 @@ def _parse_roles(nonempty: list[str]) -> tuple[list[RoleEntry], list[str], list[
         i += 1
     orphans = [f"{r.title} @ {r.company}" for r in roles if r.bullets == 0]
     return roles, orphans, bad_dates
+
+
+def _is_title_first(line: str, nxt: str) -> bool:
+    """'Job Title      MM/YYYY – MM/YYYY' followed by 'Employer – industry, location' (no dates)."""
+    return bool(_TITLE_LINE.match(line)) and not _EMPLOYER_LINE.match(line) \
+        and bool(re.search(r"\s(?:--|—|–)\s", nxt)) and not _DATE_RANGE.search(nxt)
+
+
+def _starts_role(lines: list[str], j: int) -> bool:
+    nxt = lines[j + 1] if j + 1 < len(lines) else ""
+    return bool(_INLINE_ROLE.match(lines[j]) or _EMPLOYER_LINE.match(lines[j]) or _is_title_first(lines[j], nxt))
 
 
 def _make_entry(company: str, title: str, period: str, layout: str, bad_dates: list[str]) -> RoleEntry:

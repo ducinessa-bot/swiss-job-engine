@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import date
@@ -431,6 +432,61 @@ def applications_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def applications_find(args: argparse.Namespace) -> int:
+    """Applications sent outside the engine (LinkedIn Easy Apply, company sites), found in Gmail."""
+    from swiss_job_engine.agents import application_finder as af
+    from swiss_job_engine.database import excel_tracker
+    from swiss_job_engine.database import queries as db
+
+    if not (DATABASE_PATH.parent / "gmail_credentials.json").exists():
+        print("Gmail is not connected yet: see HOW_TO_USE.md, recipe N.")
+        return 1
+    conn = _open_database()
+    llm = _llm(conn, "application_finder")
+    print("Reading Gmail (read-only)...")
+    mails = af.find_mails(af.gmail_service(), args.days)
+    if not mails:
+        print(f"No application emails in the last {args.days} days.")
+        return 0
+    print(f"Reading {len(mails)} emails...")
+    found = af.extract(llm, mails)
+    missing = af.missing_from(found, af.tracked_pairs(EXCEL_TRACKER, conn))
+    print(f"\nApplications found: {len(found)}. Already in your tracker: {len(found) - len(missing)}. "
+          f"Missing: {len(missing)}.  Cost: ${llm.spent_usd:.3f}")
+    if not missing:
+        return 0
+    channel_label = {"easy_apply": "LinkedIn Easy Apply", "company_ats": "company site", "agency_direct": "agency",
+                     "email": "email", "other": "other"}
+    for i, f in enumerate(missing, 1):
+        print(f"  {i:>2}. {f.applied}  {f.company[:28]:28}  {f.title[:48]:48}  ({channel_label[f.channel]})")
+    if args.yes:
+        chosen = missing
+    else:
+        answer = input("\nAdd to the tracker: Enter = all, numbers like 1,3,5, or n = none: ").strip().lower()
+        if answer in ("n", "no", "nein", "nao", "não"):
+            print("Nothing added.")
+            return 0
+        if answer:
+            picks = {int(x) for x in re.findall(r"\d+", answer)}
+            chosen = [f for i, f in enumerate(missing, 1) if i in picks]
+        else:
+            chosen = missing
+    for f in chosen:
+        company_id = db.get_or_create_company(conn, f.company)
+        if company_id is None:
+            print(f"  skipped (no company name): {f.title}")
+            continue
+        db.upsert_application(conn, f"gmail:{f.thread_id}", job_id=None, company_id=company_id, title=f.title,
+                              channel=f.channel, applied_at=f.applied or date.today().isoformat(), status="applied",
+                              notes=f"found in Gmail: {f.subject[:120]}")
+        conn.commit()
+        _excel(excel_tracker.add_application, company=f.company, title=f.title, market=f.location or None,
+               channel=f.channel, applied=date.fromisoformat(f.applied) if f.applied else date.today(),
+               cv_version=None, link=f.link or None, note="Found in Gmail")
+    print(f"Added {len(chosen)} application(s).")
+    return 0
+
+
 def applications_update(args: argparse.Namespace) -> int:
     from swiss_job_engine.database import queries as db
 
@@ -591,6 +647,29 @@ def cv_build(args: argparse.Namespace) -> int:
     return 0 if not a.defects and doc.pages <= 2 else 1
 
 
+def cv_design(args: argparse.Namespace) -> int:
+    """Designed two-column CV (beige sidebar), on request: same checked content, other look."""
+    import yaml
+
+    from swiss_job_engine.documents.cv_content import check_traceability, load_cv_content
+    from swiss_job_engine.documents.cv_design import render_cv_design
+
+    content_path = Path(args.content)
+    profile = yaml.safe_load(PROFILE_PATH.read_text(encoding="utf-8"))
+    content = load_cv_content(content_path, profile, EVIDENCE_DIR)
+    problems = check_traceability(content, profile)
+    print(f"traceability: {'OK' if not problems else f'{len(problems)} problem(s)'}")
+    for prob in problems:
+        print(f"  - {prob}")
+    if problems:
+        return 1
+    out = content_path.parent / cv_pdf_name(content_path, content.name, content.language).replace(".pdf", "_design.pdf")
+    frame = (yaml.safe_load(content_path.read_text(encoding="utf-8")).get("photo") or {}).get("design_frame")
+    _, pages = render_cv_design(content, out, photo_frame=frame)
+    print(f"rendered: {out}\npages: {pages}")
+    return 0 if pages <= 2 else 1
+
+
 def linkedin_build(args: argparse.Namespace) -> int:
     import yaml
 
@@ -704,6 +783,10 @@ def build_parser() -> argparse.ArgumentParser:
     apu.add_argument("status", choices=["silent", "rejected", "screen", "assessment", "interview", "offer", "accepted", "withdrawn"])
     apu.add_argument("--reason")
     apu.set_defaults(fn=applications_update)
+    apf = ap.add_parser("find", help="find applications in Gmail that are not in the tracker (Easy Apply, company sites)")
+    apf.add_argument("--days", type=int, default=90)
+    apf.add_argument("--yes", action="store_true", help="add all without asking")
+    apf.set_defaults(fn=applications_find)
 
     ma = sub.add_parser("market", help="market analysis").add_subparsers(dest="action", required=True)
     mar = ma.add_parser("run", help="analyse stored postings")
@@ -725,6 +808,9 @@ def build_parser() -> argparse.ArgumentParser:
     build.add_argument("content", help="path to cv_content.yaml")
     build.add_argument("--force", action="store_true", help="render even if traceability fails (preview only)")
     build.set_defaults(fn=cv_build)
+    design = cv.add_parser("design", help="designed two-column PDF (beige sidebar), built on request only")
+    design.add_argument("content", help="path to cv_content.yaml")
+    design.set_defaults(fn=cv_design)
 
     li = sub.add_parser("linkedin", help="LinkedIn profile text").add_subparsers(dest="action", required=True)
     lib = li.add_parser("build", help="check and write LinkedIn texts from a content file")

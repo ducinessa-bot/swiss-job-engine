@@ -14,7 +14,7 @@ A numbered menu appears. Type a number and press Enter; the menu asks you everyt
 |---|---|---|
 | 1 | **Tailor my CV + cover letter for a job.** Paste the posting (end with `END`), or pick a saved file, a job in the tracker, or a file from the old `2 - Agent\jobs` folder. It offers a quick fit check first (about $0.07). After the CV is written, it shows the Critic's requested changes and offers to apply them, then asks "anything else you want changed?" — type it in your own words. | about $0.50–2, each change about $0.20–0.50 (it asks first) |
 | 2 | Improve or re-check a CV you already tailored: same "apply the Critic's changes / tell it what to change" steps, or just re-check after you edited the files yourself | about $0.10–0.50 |
-| 3 | I applied / I heard back: updates the database **and** the Excel tracker | free |
+| 3 | Applications: I applied / I heard back / find applications I sent elsewhere (reads Gmail read-only for LinkedIn Easy Apply and "thank you for applying" emails, lists the ones missing from the Excel tracker, adds the ones you pick). Close the Excel file first. | free; Gmail search ~$0.01–0.05 |
 | 4 | Find jobs: read alerts (free), screen saved postings (about $0.07 each), show the shortlist | see menu |
 | 5 | Rebuild the four master CVs and the LinkedIn texts after editing them | free |
 | 6 | Outreach briefing + German draft message for one company (never sent) | about $0.30–1 |
@@ -422,6 +422,11 @@ run the commands above and use your API key; `/linguist` uses your Claude Code p
    edits back: the next rebuild of that CV overwrites the `.docx`, and Word changes are not checked
    against your profile. Use it for final touches just before sending.
 3. **Edit the YAML** (`cv_content.yaml`), then `.\job cv build <file>`: permanent, and checked.
+
+**Designed version (on request).** `.\job cv design <cv_content.yaml>` writes `<Name>_CV_<LANG>_design.pdf`:
+the same checked content in a two-column layout with a beige sidebar and a round photo. It is not
+rebuilt automatically. Send it to people (emails, networking, print); upload the standard PDF to
+application portals, because screening software reads two-column layouts less reliably.
 
 ## 4b. Editing YAML files safely
 

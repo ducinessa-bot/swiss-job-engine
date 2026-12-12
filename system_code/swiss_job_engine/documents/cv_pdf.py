@@ -40,7 +40,8 @@ from swiss_job_engine.documents.cv_content import CVContent
 
 _SECTION_TITLES = {"de": {"Profile": "Profil", "Skills": "Kenntnisse", "Languages": "Sprachen",
                           "Professional Experience": "Berufserfahrung", "Education": "Ausbildung",
-                          "Certifications": "Zertifikate"}}
+                          "Certifications": "Zertifikate", "Selected Achievements": "Ausgewählte Erfolge",
+                          "Career Overview": "Werdegang im Überblick"}}
 ACCENT = colors.HexColor("#1F3A5F")
 MUTED = colors.HexColor("#555555")
 
@@ -192,6 +193,18 @@ def _render(content: CVContent, scale: float) -> tuple[bytes, int]:
 
     # --- profile, skills, languages ----------------------------------------------------------
     story += section("Profile") + [Paragraph(_esc(content.summary.text), st["body"])]
+    if content.achievements:
+        story += section("Selected Achievements")
+        story += [_bullet(_esc(a.text), st["bullet"]) for a in content.achievements]
+    if content.overview:
+        story += section("Career Overview")
+        widest = max(pdfmetrics.stringWidth(d, regular, st["body"].fontSize) for d, _ in content.overview) + 10
+        rows = Table([[Paragraph(d, st["contact"]), Paragraph(_esc(t), st["contact"])] for d, t in content.overview],
+                     colWidths=[widest, usable - widest])
+        rows.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                                  ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 1),
+                                  ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        story.append(rows)
     story += section("Skills")
     for label, items in content.skill_groups:
         story.append(Paragraph(f"<b>{_esc(label)}:</b> {_esc(items)}", st["body"]))
@@ -210,12 +223,13 @@ def _render(content: CVContent, scale: float) -> tuple[bytes, int]:
             same = r.employer_line.split(" – ")[0] == previous_employer
             story.append(Spacer(1, (4 if same else 9) * scale))
         previous_employer = r.employer_line.split(" – ")[0]
-        row = Table([[Paragraph(_esc(r.employer_line), st["employer"]), Paragraph(r.dates, st["dates"])]],
+        # Role title first, in bold, with the dates; company, industry and location below in italics.
+        row = Table([[Paragraph(_esc(r.title), st["employer"]), Paragraph(r.dates, st["dates"])]],
                     colWidths=[usable - date_w, date_w])
         row.setStyle(TableStyle([("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                                  ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
                                  ("VALIGN", (0, 0), (-1, -1), "BOTTOM")]))
-        block = [row, Paragraph(_esc(r.title), st["title"])]
+        block = [row, Paragraph(_esc(r.employer_line), st["title"])]
         # Scope line (+ team size) on its own line: on the title line an ATS would read it as
         # part of the job title.
         scope_parts = [_esc(r.scope.text)] if r.scope else []

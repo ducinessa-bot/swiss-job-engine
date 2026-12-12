@@ -25,9 +25,7 @@ ACCENT = RGBColor(0x1F, 0x3A, 0x5F)
 MUTED = RGBColor(0x55, 0x55, 0x55)
 FONT = "Calibri"
 BODY_PT = 9.6
-_SECTION_TITLES = {"de": {"Profile": "Profil", "Skills": "Kenntnisse", "Languages": "Sprachen",
-                          "Professional Experience": "Berufserfahrung", "Education": "Ausbildung",
-                          "Certifications": "Zertifikate"}}
+from swiss_job_engine.documents.cv_pdf import _SECTION_TITLES  # noqa: E402 - one list of section names for both files
 
 
 def _is_phone(item: str) -> bool:
@@ -151,6 +149,19 @@ def render_cv_docx(content: CVContent, out_path: Path) -> Path:
     # --- profile, skills, languages ----------------------------------------------------------
     section("Profile")
     body(content.summary.text)
+    if content.achievements:
+        section("Selected Achievements")
+        for a in content.achievements:
+            bullet(a.text)
+    if content.overview:
+        section("Career Overview")
+        for dates, text in content.overview:
+            p = para()
+            _spacing(p, after=1)
+            f = p.paragraph_format
+            f.left_indent, f.first_line_indent = Mm(34), Mm(-34)  # wrapped text stays aligned after the dates
+            f.tab_stops.add_tab_stop(Mm(34))
+            _run(p, f"{dates}\t{text}", 9.2)
     section("Skills")
     for label, items in content.skill_groups:
         body(items, bold_label=label)
@@ -164,10 +175,10 @@ def render_cv_docx(content: CVContent, out_path: Path) -> Path:
         employer = r.employer_line.split(" – ")[0]
         gap = 0 if previous is None else (4 if employer == previous else 9)
         previous = employer
-        dated_line(r.employer_line, r.dates, gap)
+        dated_line(r.title, r.dates, gap)  # role title in bold first, then company and industry in italics
         p = para()
         _spacing(p, after=1)
-        _run(p, r.title, italic=True)
+        _run(p, r.employer_line, italic=True)
         scope = " ".join(([r.scope.text] if r.scope else []) + ([f"{r.team_note}."] if r.team_note else []))
         if scope:
             p = para(align=WD_ALIGN_PARAGRAPH.JUSTIFY)

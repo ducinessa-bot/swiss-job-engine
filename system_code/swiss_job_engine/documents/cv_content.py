@@ -58,6 +58,10 @@ class CVContent:
     certifications: list[str]
     footer: str
     derived: dict[str, str] = field(default_factory=dict)
+    # Optional skim layer under the profile (both only when the content file asks for them).
+    achievements: list[Bullet] = field(default_factory=list)
+    overview: list[tuple[str, str]] = field(default_factory=list)  # (dates, "Title, Employer" or career break)
+    break_note: Bullet | None = None  # the career-break line's text, traced like any bullet
 
 
 # --- formatting helpers ----------------------------------------------------------------------
@@ -121,11 +125,18 @@ def _localised(role: dict, key: str, lang: str):
     return role.get(f"{key}_{lang}") or role.get(key)
 
 
+def _display_title(role: dict, block: dict, lang: str) -> str:
+    """Title, plus the allowed descriptor when the CV asks for it or the profile says always."""
+    title = _localised(role, "title", lang)
+    wanted = block.get("title_descriptor") or role.get("title_descriptor_always")
+    return f"{title} ({role['title_descriptor_allowed']})" if wanted and role.get("title_descriptor_allowed") else title
+
+
 def _employer_line(role: dict, all_roles: list[dict], lang: str = "en") -> str:
-    """'Employer – unit/industry, location', filling gaps from other roles at the same employer."""
+    """'Employer – industry (or unit), location', filling gaps from other roles at the same employer."""
     same = [role] + [r for r in all_roles if r["employer"] == role["employer"]]
     pick = lambda key: next((v for r in same if (v := _localised(r, key, lang))), None)  # noqa: E731
-    descriptor = pick("unit") or pick("industry")
+    descriptor = pick("industry") or pick("unit")  # the candidate wants the industry shown (2026-12-12)
     if descriptor:
         descriptor = descriptor[0].upper() + descriptor[1:]
     location = _local_country(pick("location"), lang)
@@ -159,6 +170,21 @@ def _city_only(address: str, lang: str = "en") -> str:
     return f"{m.group(1).strip()}, {'Schweiz' if lang == 'de' else 'Switzerland'}" if m else ""
 
 
+def _languages_line(c: dict, profile: dict, lang: str) -> Bullet:
+    """The Languages line comes from the profile's `cv` wording when every CV language has one,
+    so no CV can show other details (e.g. the IELTS band score); otherwise from the content file."""
+    langs = [x for x in profile.get("languages", []) if x.get("use_on_cv", True)]
+    if langs and all(isinstance(x.get("cv"), dict) and x["cv"].get(lang) for x in langs):
+        return Bullet(", ".join(x["cv"][lang] for x in langs), ["languages"])
+    return Bullet(c["languages"]["text"], c["languages"].get("sources", []))
+
+
+def _postcode_city(address: str) -> str:
+    """'Street 1, 8057 Zürich' -> '8057 Zürich' (the whole address if it has no Swiss postcode)."""
+    m = re.search(r"\b\d{4}\s+[^,]+$", address)
+    return m.group(0).strip() if m else address
+
+
 def _details_items(c: dict, profile: dict) -> list[str]:
     """Permit wording from the content file; nationality, birth date, availability from the profile."""
     ident = profile["identity"]
@@ -186,13 +212,11 @@ def load_cv_content(content_path: Path, profile: dict, evidence_dir: Path) -> CV
     roles: list[RoleBlock] = []
     for block in c["experience"]:
         role = roles_by_id[block["role"]]  # KeyError = content cites a role the profile lacks
-        title = _localised(role, "title", lang)
         roles.append(RoleBlock(
             role_id=role["id"],
             employer_line=_employer_line(role, profile["experience"], lang),
             dates=f"{month_year(role['start'])} – {month_year(role['end'])}",
-            title=(f"{title} ({role['title_descriptor_allowed']})"
-                   if block.get("title_descriptor") and role.get("title_descriptor_allowed") else title),
+            title=_display_title(role, block, lang),
             team_note=_team_note_unless_said(role, lang, block) if block.get("show_team", True) else None,
             bullets=[Bullet(b["text"], b.get("sources", [])) for b in block.get("bullets", [])],
             scope=Bullet(block["scope"]["text"], block["scope"].get("sources", [])) if block.get("scope") else None,
@@ -219,6 +243,8 @@ def load_cv_content(content_path: Path, profile: dict, evidence_dir: Path) -> CV
         issuer = cert.get("issuer", "").split(",")[0]
         certifications.append(f"{cert['name']} – {issuer}, {year}")
 
+    overview, break_note = _career_overview(c, profile, lang)
+
     hidden = _hidden(c)
     photo = None
     if c.get("photo") and "photo" not in hidden:
@@ -230,20 +256,55 @@ def load_cv_content(content_path: Path, profile: dict, evidence_dir: Path) -> CV
         language=c.get("language", "en"),
         name=ident["display_name"]["value"],
         headline=c["headline"],
-        address=_city_only(address, lang) if "address" in hidden else address,
+        # No street on a CV (candidate, 2026-12-12): postcode and city only, e.g. "8057 Zürich".
+        address=_city_only(address, lang) if "address" in hidden else _postcode_city(address),
         contact_items=[*contact, *[links[k] for k in ("linkedin", "github") if links.get(k)]],
         details_items=_details_items(c, profile),
         photo_path=photo,
         photo_crop=tuple(c["photo"]["crop"]) if photo and c["photo"].get("crop") else None,
         summary=Bullet(c["summary"]["text"], c["summary"].get("sources", [])),
-        languages_line=Bullet(c["languages"]["text"], c["languages"].get("sources", [])),
+        languages_line=_languages_line(c, profile, lang),
         skill_groups=[(g["label"], g["items"]) for g in c["skills"]],
         roles=roles,
         education=education,
         certifications=certifications,
         footer=c.get("footer", ""),
         derived={str(k): v for k, v in (c.get("derived") or {}).items()},
+        achievements=[Bullet(a["text"], a.get("sources", [])) for a in c.get("achievements") or []],
+        overview=overview,
+        break_note=break_note,
     )
+
+
+_LEGAL_SUFFIX = re.compile(r",?\s+(S\.A\.|p\.l\.c\.|plc|AG|GmbH|Ltd\.?|Inc\.?)$")
+
+
+def _career_overview(c: dict, profile: dict, lang: str) -> tuple[list[tuple[str, str]], Bullet | None]:
+    """One line per role (from the profile, so it always matches the experience section), newest first,
+    plus an optional career break: `career_overview: {career_break: {start, end, text, sources}}`."""
+    spec = c.get("career_overview")
+    if not spec:
+        return [], None
+    blocks = {b["role"]: b for b in c["experience"]}
+    all_roles = profile["experience"]
+    rows = []
+    for role in all_roles:
+        if role["id"] not in blocks:
+            continue
+        same = [r for r in all_roles if r["employer"] == role["employer"]]
+        industry = next((v for r in [role, *same] if (v := _localised(r, "industry", lang))), None)
+        company = role.get("employer_short") or _LEGAL_SUFFIX.sub("", role["employer"])
+        # "Title, Company (industry)": the company name and its industry (candidate, 2026-12-12).
+        where = f"{company} ({industry})" if industry else company
+        rows.append((str(role["start"]), f"{month_year(role['start'])} – {month_year(role['end'])}",
+                     f"{_display_title(role, blocks[role['id']], lang)}, {where}"))
+    note = None
+    brk = spec.get("career_break") if isinstance(spec, dict) else None
+    if brk:
+        note = Bullet(brk["text"], brk.get("sources", []))
+        rows.append((str(brk["start"]), f"{month_year(brk['start'])} – {month_year(brk['end'])}", brk["text"]))
+    rows.sort(key=lambda r: r[0], reverse=True)
+    return [(dates, text) for _, dates, text in rows], note
 
 
 # --- traceability (mechanical Critic layer) --------------------------------------------------
@@ -323,6 +384,10 @@ def _msc_mark(text: str):
     return _MARK.search(text) or (_PERCENT_MARK.search(text) if _GRADED.search(text) else None)
 
 
+_CATCH_ALL = re.compile(r"\b(also used|other|others|misc|weitere|sonstige|auch verwendet)\b", re.IGNORECASE)
+_SEEKING = re.compile(r"\b(seeking|looking for|auf der suche|suche (eine|nach))\b", re.IGNORECASE)
+
+
 def style_problems(text: str, language: str) -> list[str]:
     """German phrases the candidate's reviewer ruled out."""
     if language != "de":
@@ -335,6 +400,14 @@ def check_traceability(content: CVContent, profile: dict) -> list[str]:
     index = _source_texts(profile)
     problems: list[str] = []
     blocks: list[tuple[str, Bullet]] = [("summary", content.summary), ("languages", content.languages_line)]
+    for label, _ in content.skill_groups:  # the candidate's rule: tools sit in their cluster
+        if _CATCH_ALL.search(label):
+            problems.append(f"skills: '{label}' is a catch-all line; put each tool in the cluster it belongs to")
+    if _SEEKING.search(content.summary.text):  # the candidate's rule: the headline says what she seeks, not the summary
+        problems.append("summary: remove the sentence about the role she is seeking (the headline covers it)")
+    blocks += [(f"achievement {i + 1}", a) for i, a in enumerate(content.achievements)]
+    if content.break_note:
+        blocks.append(("career break", content.break_note))
     for r in content.roles:
         if r.scope and r.scope.text.strip():
             blocks.append((f"{r.role_id} scope", r.scope))

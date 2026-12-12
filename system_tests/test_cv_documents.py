@@ -200,3 +200,46 @@ def test_an_editable_word_copy_is_written_next_to_the_pdf(tmp_path):
     doc = Document(str(tmp_path / "cv.docx"))
     text = "\n".join(p.text for p in doc.paragraphs)
     assert content.roles[0].bullets[0].text in text and content.summary.text in text
+
+
+def test_cv_shows_postcode_and_city_but_no_street():
+    from swiss_job_engine.documents.cv_content import _postcode_city
+    assert _postcode_city("Musterstrasse 1, 8057 Zürich") == "8057 Zürich"
+    assert _postcode_city("London") == "London"
+
+
+def test_a_seeking_sentence_in_the_summary_is_rejected(tmp_path):
+    import copy
+    content = copy.deepcopy(CONTENT)
+    content["summary"]["text"] += " Seeking Data Analyst roles in Zurich."
+    assert any("seeking" in p for p in check_traceability(_load(tmp_path, content), PROFILE))
+
+
+def test_the_designed_cv_shows_the_same_content(tmp_path):
+    import pdfplumber
+
+    from swiss_job_engine.documents.cv_design import render_cv_design
+    content = _load(tmp_path, CONTENT)
+    _, pages = render_cv_design(content, tmp_path / "design.pdf")
+    with pdfplumber.open(tmp_path / "design.pdf") as pdf:
+        text = " ".join((p.extract_text() or "") for p in pdf.pages).replace("\n", " ")
+    assert pages <= 2
+    assert content.roles[0].title in text and content.roles[0].bullets[0].text.split()[0] in text
+
+
+def test_a_catch_all_skills_line_is_rejected(tmp_path):
+    import copy
+    content = copy.deepcopy(CONTENT)
+    content["skills"] = [{"label": "Also used", "items": "R, Minitab"}]
+    assert any("catch-all" in p for p in check_traceability(_load(tmp_path, content), PROFILE))
+
+
+def test_the_languages_line_comes_from_the_profile_wording(tmp_path):
+    import copy
+    profile = copy.deepcopy(PROFILE)
+    profile["languages"] = [{"language": "English", "level": "C1", "detail": "IELTS 7.0",
+                             "cv": {"en": "English (C1, IELTS Academic, 2025)"}}]
+    path = tmp_path / "cv_content.yaml"
+    path.write_text(yaml.safe_dump(CONTENT, allow_unicode=True), encoding="utf-8")
+    content = load_cv_content(path, profile, tmp_path)
+    assert content.languages_line.text == "English (C1, IELTS Academic, 2025)"

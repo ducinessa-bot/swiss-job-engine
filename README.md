@@ -34,7 +34,7 @@ waits for your `y`. `Ctrl+C` takes you back to the menu.
 |---|---|---|---|
 | 1 | **Tailor my CV + cover letter for a job** | Paste a posting or pick a saved one. Optional fit check first, then a tailored CV (standard and detailed) and cover letter, reviewed by the Critic until they pass. You can then ask for changes in your own words. | $0.50–2 |
 | 2 | **Improve or re-check a CV I already tailored** | Apply the Critic's suggestions, ask for your own changes, or re-check after editing by hand. | $0.10–0.50 |
-| 3 | **I applied / I heard back** | Logs applications and outcomes in the database and the Excel tracker. | free |
+| 3 | **Applications** | Logs applications and outcomes in the database and the Excel tracker, and finds applications sent elsewhere (LinkedIn Easy Apply, company sites) in Gmail so they can be added. | free; Gmail search ~$0.01–0.05 |
 | 4 | **Find jobs** | Reads job-alert emails and official career-page feeds, screens new postings, shows the shortlist. | ~$0.07 per posting screened |
 | 5 | **Rebuild my master CVs and LinkedIn texts** | After you edit them: every number re-checked against the profile, PDFs rebuilt. | free |
 | 6 | **Prepare outreach to a company** | Company briefing, who to look for, a German draft message. You send it yourself. | $0.30–1 |

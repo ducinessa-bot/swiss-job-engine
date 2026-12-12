@@ -312,13 +312,25 @@ def record_outcome() -> None:
     run(*argv)
 
 
+def find_applications() -> None:
+    print(c(DIM, "  Reads your Gmail (read-only) for application confirmations, e.g. LinkedIn \"your application\n"
+                 "  was sent\" or \"thank you for applying\", and lists the ones missing from your tracker. You choose\n"
+                 "  which to add. Nothing in Gmail changes (about $0.01-0.05). Close the Excel file first."))
+    days = ask("How many days back? [Enter = 90] ").strip()
+    run("applications", "find", "--days", days if days.isdigit() else "90")
+
+
 def applications() -> None:
-    choice = pick(["I applied to a job", "I heard back from a company", "Open my Excel tracker"], "Applications")
+    choice = pick(["I applied to a job", "I heard back from a company",
+                   "Find applications I sent elsewhere (LinkedIn Easy Apply, company sites) and add them",
+                   "Open my Excel tracker"], "Applications")
     if choice == 0:
         record_application()
     elif choice == 1:
         record_outcome()
     elif choice == 2:
+        find_applications()
+    elif choice == 3:
         open_path(EXCEL) if EXCEL.exists() else print(c(RED, "  No Excel tracker found in 4_application_tracker."))
 
 
@@ -405,7 +417,7 @@ def label_emails() -> None:
 MENU = [
     ("Tailor my CV + cover letter for a job", tailor),
     ("Improve or re-check a CV I already tailored", recheck),
-    ("I applied / I heard back (updates the Excel tracker)", applications),
+    ("Applications: I applied / I heard back / find ones I sent elsewhere (Excel tracker)", applications),
     ("Find jobs: alerts, screening, shortlist", find_jobs),
     ("Rebuild my master CVs and LinkedIn texts (free)", rebuild),
     ("Prepare outreach to a company", outreach),
