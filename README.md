@@ -1,6 +1,6 @@
 # Swiss Job Engine
 
-A personal job-search system for the Zurich data market: **one private state store, a few small
+A personal job-search system for the Swiss data market: **one private state store, a few small
 single-purpose agents on top of it, and two hard rules: nothing is invented, and nothing is sent
 automatically.**
 
